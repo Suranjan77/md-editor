@@ -73,8 +73,9 @@ is the fastest map. Tests for `foo.rs` live in `foo/tests.rs`.
 
 ## Docs
 
-`wiki/` is authoritative; start at `wiki/Home.md` ("I want to change…" table). What is
-still unfinished is in `docs/open-items.md`; remove an item when it lands. The UI spec is
+`wiki/` is authoritative; start at `wiki/Home.md` ("I want to change…" table). The active
+roadmap is `docs/plan.md`; unscheduled items and hardware checks live in `docs/open-items.md`
+(remove an item when it lands). The UI spec is
 `docs/design-system/`. When code moves, update `wiki/Repository-Structure.md` in the same
 change. Cite files and symbols, not line numbers. After a visible UI change, regenerate the
 README images with `scripts/readme-media.sh`.

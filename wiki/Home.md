@@ -95,8 +95,9 @@ New contributors: read [Contributor Guidelines](Contributor-Guidelines.md), then
 [Developer Guide & Testing](Developer-Guide-and-Testing.md), then
 [Data Flows & Durability Invariants](Data-Flows-and-Durability-Invariants.md).
 
-**What is not done yet** — [`docs/open-items.md`](../docs/open-items.md) lists the unfinished
-roadmap items, known gaps, and checks that need real hardware.
+**Active plan & open items** — [`docs/plan.md`](../docs/plan.md) holds the active evolution
+plan; [`docs/open-items.md`](../docs/open-items.md) lists unscheduled items, hardware checks,
+and owner actions.
 
 ---
 

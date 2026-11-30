@@ -13,7 +13,7 @@ md-editor/
 ├── native/               md-editor-native: the Iced app (shell, editor widget, viewers, graph, ink)
 │   └── shaders/          WGSL for the knowledge-graph GPU layer
 ├── wiki/                 This documentation (authoritative)
-├── docs/                 Design-system spec (design-system/) and open-items.md
+├── docs/                 Design-system spec (design-system/), plan.md and open-items.md
 ├── tests-fixtures/       Sample PDFs used by tests; showcase/ holds the README demo paper
 ├── images/               README screenshots and GIF (scripts/readme-media.sh)
 ├── .github/workflows/    CI: quality gate (ci.yml) and Windows/Linux release builds

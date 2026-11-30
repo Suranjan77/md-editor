@@ -151,11 +151,11 @@ Use a **fresh temporary vault**:
 
 State these in release notes; they are design decisions, not defects.
 
-- **PDF annotations are sidecar records.** The original PDF files are never modified — which
-  also means annotations do not travel with the PDF to another application.
+- **PDF annotations are sidecar records.** The original PDF files are never modified —
+  annotations live in SQLite and `<vault>/.md-editor/` so they sync with the vault, though
+  they are not embedded inside the `.pdf` for third-party viewers.
 - **PDF text selection, search, and reference recognition require an embedded text layer.**
   Scanned or image-only PDFs need OCR outside the app.
 - **PDFium operations run on one worker thread.** Navigation prioritizes the newest target
   page, but an operation already in flight cannot be interrupted.
-- **One theme.** The app ships a single dark palette.
 - **Window position is not restored**, only window size.
