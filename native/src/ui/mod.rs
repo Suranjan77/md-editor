@@ -74,7 +74,7 @@ pub use toast::{ToastItem, ToastKind, toast};
 #[allow(unused_imports)]
 pub use toggle::{CheckState, checkbox, toggle_switch};
 #[allow(unused_imports)]
-pub use toolbar::{toolbar_frame, toolbar_separator};
+pub use toolbar::{ToolbarDock, toolbar_frame, toolbar_frame_docked, toolbar_separator};
 #[allow(unused_imports)]
 pub use tooltip::{TooltipPosition, with_tooltip};
 #[allow(unused_imports)]

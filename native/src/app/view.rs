@@ -383,8 +383,8 @@ impl MdEditor {
                 .into()
         };
 
-        // Top-docked shared viewer toolbar -> optional find bar -> continuous page scroll.
-        column![pdf_toolbar, search_bar, pdf_pages]
+        // Optional find bar -> continuous page scroll -> bottom-docked shared viewer toolbar.
+        column![search_bar, pdf_pages, pdf_toolbar]
             .spacing(SPACE_0)
             .height(Length::Fill)
             .into()
@@ -426,6 +426,7 @@ impl MdEditor {
             find: None,
             context: vec![actual],
             title: Some(format!("{label}  ·  {width:.0} × {height:.0} px")),
+            dock: crate::ui::ToolbarDock::Top,
         });
 
         let img_el: Element<'_, Message, Theme, iced::Renderer> = if let Some(scale) = zoom {

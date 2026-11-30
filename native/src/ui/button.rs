@@ -29,6 +29,7 @@ pub struct Button<'a, Message> {
     loading: bool,
     width: Length,
     tooltip: Option<(String, Option<String>)>,
+    tooltip_position: TooltipPosition,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -44,6 +45,7 @@ impl<'a, Message: Clone + 'a> Button<'a, Message> {
             loading: false,
             width: Length::Shrink,
             tooltip: None,
+            tooltip_position: TooltipPosition::Bottom,
             _marker: std::marker::PhantomData,
         }
     }
@@ -109,6 +111,11 @@ impl<'a, Message: Clone + 'a> Button<'a, Message> {
         self
     }
 
+    pub fn tooltip_position(mut self, pos: TooltipPosition) -> Self {
+        self.tooltip_position = pos;
+        self
+    }
+
     pub fn build(self) -> Element<'a, Message, Theme, Renderer> {
         let t = design::tokens();
         let enabled = self.on_press.is_some() && !self.loading;
@@ -168,7 +175,7 @@ impl<'a, Message: Clone + 'a> Button<'a, Message> {
 
         let element: Element<'a, Message, Theme, Renderer> = btn.into();
         if let Some((tip, shortcut)) = self.tooltip {
-            with_tooltip(element, &tip, shortcut.as_deref(), TooltipPosition::Bottom)
+            with_tooltip(element, &tip, shortcut.as_deref(), self.tooltip_position)
         } else {
             element
         }

@@ -2,8 +2,9 @@
 
 ## Shared viewer toolbar
 
-One `Toolbar` (viewer variant) for PDFs and images, docked at the **top** of the pane
-(today the PDF toolbar sits at the bottom with text glyphs):
+One `Toolbar` (viewer variant) for PDFs and images. The PDF toolbar is docked at the
+**bottom** of the pane (divider above it, tooltips open upward); the image toolbar stays at
+the top. The PDF find bar stays at the top of the pane.
 
 `[outline]  ·  [page input] / N  ·  [− zoom % +] [fit width] [fit page]  ·  [find] [more ⋯]`
 
