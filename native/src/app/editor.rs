@@ -31,48 +31,13 @@ impl MdEditor {
             }
             // Editor arms that mutate only `self.editor` are routed to
             // `EditorPane::update`; see editor_state.rs.
-            m @ EditorMessage::MathRendered(..) => self.editor.update(Message::Editor(m)),
-            EditorMessage::Save => {
-                match self.save_active_document() {
-                    SaveOutcome::Saved => self.ui.toast = Some("File saved".to_string()),
-                    // An explicit save always answers, even when autosave got
-                    // there first — pressing Ctrl+S and seeing nothing happen
-                    // reads as the keystroke having been swallowed.
-                    SaveOutcome::NothingToDo if self.active_path.is_some() => {
-                        self.ui.toast = Some("No unsaved changes".to_string())
-                    }
-                    SaveOutcome::NothingToDo => {}
-                    SaveOutcome::Failed(err) => {
-                        self.ui.notify(
-                            crate::ui::ToastKind::Error,
-                            format!("Save failed: {err}"),
-                            true,
-                        );
-                    }
-                }
-                Task::none()
-            }
+            m @ EditorMessage::MathRendered(..) => self.editor.update(m).map(Message::Editor),
+            EditorMessage::Save => self.on_editor_save(),
             EditorMessage::AnimationTick(now) => {
                 self.motion.now = now;
                 self.step_editor_scroll(now)
             }
-            EditorMessage::AutosaveElapsed => {
-                if self.editor.autosave_due() {
-                    // Autosave is silent on success — a toast on every pause in
-                    // typing would be noise. Failures still surface, because a
-                    // failed autosave is exactly when the user needs to know.
-                    // Only the first failure in a run speaks up, though: the
-                    // retry keeps going in the background, and a toast every
-                    // few hundred milliseconds would bury the rest of the UI.
-                    if let SaveOutcome::Failed(err) = self.save_active_document()
-                        && !self.autosave_failure_reported
-                    {
-                        self.autosave_failure_reported = true;
-                        self.ui.toast = Some(format!("Autosave failed: {err}"));
-                    }
-                }
-                Task::none()
-            }
+            EditorMessage::AutosaveElapsed => self.on_autosave_elapsed(),
             EditorMessage::CheckboxToggle(line_idx) => {
                 self.run_editor_command(EditorCommand::ToggleCheckbox { line: line_idx })
             }
@@ -145,35 +110,107 @@ impl MdEditor {
         }
     }
 
-    /// Re-highlight the buffer and load the images and math it references.
+    fn on_editor_save(&mut self) -> Task<Message> {
+        match self.save_active_document() {
+            SaveOutcome::Saved => {
+                if let Some(ref path) = self.active_path {
+                    let text = self.editor.buffer.text();
+                    let _ = md_editor_core::history::record_checkpoint(
+                        &self.state,
+                        path,
+                        &text,
+                        md_editor_core::history::CheckpointReason::ManualSave,
+                    );
+                }
+                self.ui.toast = Some("File saved".to_string());
+            }
+            // An explicit save always answers, even when autosave got there
+            // first — pressing Ctrl+S and seeing nothing happen reads as the
+            // keystroke having been swallowed.
+            SaveOutcome::NothingToDo if self.active_path.is_some() => {
+                self.ui.toast = Some("No unsaved changes".to_string())
+            }
+            SaveOutcome::NothingToDo => {}
+            SaveOutcome::Failed(err) => {
+                self.ui.notify(
+                    crate::ui::ToastKind::Error,
+                    format!("Save failed: {err}"),
+                    true,
+                );
+            }
+        }
+        Task::none()
+    }
+
+    fn on_autosave_elapsed(&mut self) -> Task<Message> {
+        if self.editor.autosave_due() {
+            match self.save_active_document() {
+                SaveOutcome::Saved => {
+                    if let Some(ref path) = self.active_path {
+                        let text = self.editor.buffer.text();
+                        let _ = md_editor_core::history::record_checkpoint(
+                            &self.state,
+                            path,
+                            &text,
+                            md_editor_core::history::CheckpointReason::IdleDelta,
+                        );
+                    }
+                }
+                SaveOutcome::Failed(err) if !self.autosave_failure_reported => {
+                    self.autosave_failure_reported = true;
+                    self.ui.toast = Some(format!("Autosave failed: {err}"));
+                }
+                _ => {}
+            }
+        }
+        Task::none()
+    }
+
+    /// Re-highlight the buffer and scan every line for images and math
+    /// (used on document open, disk reload, or theme switch).
     pub(super) fn highlight_all(&mut self) -> Task<Message> {
         self.editor.refresh_highlighting();
         self.load_editor_resources()
+    }
+
+    /// Re-highlight only the lines affected by an edit and scan only that
+    /// dirty range for newly referenced images, PDF crops, and math.
+    pub(super) fn highlight_edit(&mut self) -> Task<Message> {
+        let dirty = self.editor.refresh_highlighting();
+        self.load_editor_resources_in_range(dirty)
     }
 
     /// Load images and math for the freshly highlighted lines. Images resolve
     /// relative to the active document, so the vault root + active path are
     /// supplied from the shell.
     pub(super) fn load_editor_resources(&mut self) -> Task<Message> {
+        let full = 0..self.editor.highlight.lines.len();
+        self.load_editor_resources_in_range(full)
+    }
+
+    fn load_editor_resources_in_range(&mut self, range: std::ops::Range<usize>) -> Task<Message> {
         let images = match (self.vault.root.clone(), self.active_path.clone()) {
-            (Some(root), Some(path)) => self.editor.load_images(&root, &path),
+            (Some(root), Some(path)) => {
+                self.editor
+                    .load_images_in_range(&root, &path, range.clone())
+            }
             _ => Task::none(),
         };
         Task::batch(vec![
             images,
-            self.load_pdf_crops(),
-            self.editor.load_math(self.ui.scale_factor),
+            self.load_pdf_crops_in_range(range.clone()),
+            self.editor.load_math_in_range(self.ui.scale_factor, range),
         ])
     }
 
     /// Render, off the UI thread, each `pdf://…&crop=` image the note shows
-    /// that is not rendered yet. Paths resolve the way the link opens.
-    fn load_pdf_crops(&mut self) -> Task<Message> {
+    /// in `range` that is not rendered yet. Paths resolve the way the link opens.
+    fn load_pdf_crops_in_range(&mut self, range: std::ops::Range<usize>) -> Task<Message> {
         let Some(root) = self.vault.root.clone() else {
             return Task::none();
         };
         let mut tasks = Vec::new();
-        for key in self.editor.take_wanted_pdf_crops() {
+        for key in self.editor.take_wanted_pdf_crops_in_range(range) {
             let link = crate::pdf_notes::parse_pdf_link(unwrap_angle_brackets(&key));
             let rel =
                 resolve_relative_link_path(Some(&root), self.active_path.as_deref(), &link.path);
@@ -295,7 +332,7 @@ impl MdEditor {
             if result.text_changed {
                 self.editor.toc_entries = self.editor.buffer.toc();
             }
-            self.highlight_all()
+            self.highlight_edit()
         } else if result.text_changed {
             self.editor.toc_entries = self.editor.buffer.toc();
             Task::none()

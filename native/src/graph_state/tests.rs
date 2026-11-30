@@ -11,6 +11,9 @@ fn node(path: &str) -> GraphNode {
         exists: true,
         incoming: 0,
         outgoing: 0,
+        tags: Vec::new(),
+        has_claim: false,
+        has_pdf_highlights: false,
     }
 }
 
@@ -369,6 +372,9 @@ fn a_large_layout_settles_instead_of_simulating_forever() {
             exists: true,
             incoming: 0,
             outgoing: 0,
+            tags: Vec::new(),
+            has_claim: false,
+            has_pdf_highlights: false,
         });
     }
     let mut state = GraphState::new();
@@ -400,6 +406,9 @@ fn a_vault_of_unlinked_notes_is_flagged_as_a_hairball() {
             exists: true,
             incoming: 0,
             outgoing: 0,
+            tags: Vec::new(),
+            has_claim: false,
+            has_pdf_highlights: false,
         });
     }
     let mut state = GraphState::new();
@@ -600,6 +609,9 @@ fn sketch_filter_epistemic_edges_keyboard_cycle_and_pinboard_round_trip() {
         exists: true,
         incoming: 1,
         outgoing: 0,
+        tags: Vec::new(),
+        has_claim: false,
+        has_pdf_highlights: false,
     });
     snap.edges.push(GraphEdge {
         source: "a.md".to_string(),
@@ -659,4 +671,84 @@ fn sketch_filter_epistemic_edges_keyboard_cycle_and_pinboard_round_trip() {
     assert!(!state.show_missing);
     let pos = state.graph_layout().get("b.md").unwrap();
     assert!((pos.x - 123.0).abs() < 0.001 && (pos.y + 45.0).abs() < 0.001);
+}
+
+#[test]
+fn epistemic_lenses_and_hierarchical_tag_filtering() {
+    let mut grounded = node("grounded.md");
+    grounded.has_claim = true;
+    grounded.tags = vec!["ml/attention".to_string()];
+
+    let mut ungrounded = node("ungrounded.md");
+    ungrounded.has_claim = true;
+    ungrounded.tags = vec!["systems/consensus".to_string()];
+
+    let evidence = node("evidence.md");
+
+    let mut pdf_unprocessed = node("paper.pdf");
+    pdf_unprocessed.kind = GraphNodeKind::Pdf;
+    pdf_unprocessed.has_pdf_highlights = true;
+
+    let mut pdf_processed = node("linked.pdf");
+    pdf_processed.kind = GraphNodeKind::Pdf;
+    pdf_processed.has_pdf_highlights = true;
+
+    let snap = GraphSnapshot {
+        nodes: vec![
+            grounded,
+            ungrounded,
+            evidence,
+            pdf_unprocessed,
+            pdf_processed,
+        ],
+        edges: vec![
+            GraphEdge {
+                source: "grounded.md".into(),
+                target: "evidence.md".into(),
+                kind: GraphEdgeKind::Supports,
+                weight: 1,
+            },
+            GraphEdge {
+                source: "ungrounded.md".into(),
+                target: "evidence.md".into(),
+                kind: GraphEdgeKind::Contradicts,
+                weight: 1,
+            },
+            GraphEdge {
+                source: "linked.pdf".into(),
+                target: "evidence.md".into(),
+                kind: GraphEdgeKind::PdfAnnotation,
+                weight: 1,
+            },
+        ],
+    };
+
+    let mut state = GraphState::new();
+    state.set_snapshot(snap);
+
+    let paths_of = |s: &GraphState| -> Vec<String> {
+        s.filtered()
+            .snapshot
+            .nodes
+            .iter()
+            .map(|n| n.path.clone())
+            .collect()
+    };
+
+    state.toggle_lens(GraphLens::UngroundedClaims);
+    assert_eq!(paths_of(&state), vec!["ungrounded.md"]);
+
+    state.toggle_lens(GraphLens::ContradictionClusters);
+    let paths = paths_of(&state);
+    assert!(paths.iter().any(|p| p == "ungrounded.md") && paths.iter().any(|p| p == "evidence.md"));
+    assert!(!paths.iter().any(|p| p == "paper.pdf"));
+
+    state.toggle_lens(GraphLens::UnprocessedPapers);
+    assert_eq!(paths_of(&state), vec!["paper.pdf"]);
+
+    state.reset_filters();
+    state.set_query("#ml".to_string());
+    let paths = paths_of(&state);
+    assert!(paths.iter().any(|p| p == "grounded.md"));
+    assert!(!paths.iter().any(|p| p == "ungrounded.md"));
 }

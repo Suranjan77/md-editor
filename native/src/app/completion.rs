@@ -51,6 +51,10 @@ impl MdEditor {
         let items = match kind {
             CompletionKind::Wikilink => self.wikilink_completion_items(&query),
             CompletionKind::Citation => autocomplete::citation_items(&self.vault.citations, &query),
+            CompletionKind::Tag => {
+                let tags = md_editor_core::tags::collect_vault_tags(&self.state);
+                autocomplete::tag_items(&tags, &query)
+            }
             CompletionKind::Slash => autocomplete::slash_items(&query),
         };
         if items.is_empty() {

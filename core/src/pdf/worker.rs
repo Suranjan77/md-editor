@@ -1,6 +1,10 @@
 //! The PDFium background worker: 3-document LRU cache, priority render queue, interactive and background command lanes, and command handlers.
 
+mod page_cache;
+
 use super::*;
+pub(super) use page_cache::{DOC_CACHE_CAPACITY, PAGE_TEXT_CACHE_CAPACITY, lru_get_or_insert_with};
+use page_cache::{FileStamp, PageTextCache, file_stamp, search_cached_page_text};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Largest render scale for a page region (pixels per point, ~576 dpi).
@@ -26,53 +30,15 @@ pub(super) fn clamp_region(
     (right - left >= 1.0 && bottom - top >= 1.0).then_some((left, top, right - left, bottom - top))
 }
 
-/// Maximum number of parsed `PdfDocument` handles retained by the worker so
-/// switching between open PDF tabs does not re-parse documents.
-pub(super) const DOC_CACHE_CAPACITY: usize = 3;
-
-/// Access or insert an entry in a bounded LRU `VecDeque` (`front` = oldest,
-/// `back` = most recently used). Promotes hits to the back and evicts the
-/// oldest entry when inserting into a full cache.
-pub(super) fn lru_get_or_insert_with<'c, T, F>(
-    cache: &'c mut VecDeque<(String, T)>,
-    capacity: usize,
-    key: &str,
-    load: F,
-) -> PdfResult<&'c T>
-where
-    F: FnOnce() -> PdfResult<T>,
-{
-    if let Some(pos) = cache.iter().position(|(k, _)| k == key) {
-        if let Some(entry) = cache.remove(pos) {
-            cache.push_back(entry);
-        }
-    } else {
-        let value = load()?;
-        while cache.len() >= capacity.max(1) {
-            cache.pop_front();
-        }
-        cache.push_back((key.to_string(), value));
-    }
-    cache
-        .back()
-        .map(|(_, value)| value)
-        .ok_or_else(|| PdfError::Other("PDF document was not loaded".to_string()))
-}
-
-/// What identifies one version of a file on disk, cheaply.
-type FileStamp = (u64, Option<std::time::SystemTime>);
-
-fn file_stamp(path: &str) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
-}
-
 pub(super) struct Worker<'a> {
     pub(super) pdfium: &'a Pdfium,
     pub(super) documents: VecDeque<(String, PdfDocument<'a>)>,
     /// Size and modification time of each cached document's file when it was
     /// loaded: a file replaced on disk is loaded again, not served stale.
     stamps: std::collections::HashMap<String, FileStamp>,
+    /// Stamp-validated LRU of extracted page text + char boxes so repeat
+    /// searches, selection hit-tests, and cross-ref previews skip PDFium.
+    pub(super) page_text_cache: PageTextCache,
     /// Commands someone is waiting on to draw the screen: renders, sizes,
     /// links, the visible pages' text. Always served before `background`.
     pub(super) interactive: VecDeque<PdfCommand>,
@@ -95,6 +61,7 @@ impl<'a> Worker<'a> {
             pdfium,
             documents: VecDeque::with_capacity(DOC_CACHE_CAPACITY),
             stamps: std::collections::HashMap::new(),
+            page_text_cache: PageTextCache::new(PAGE_TEXT_CACHE_CAPACITY),
             interactive: VecDeque::new(),
             background: VecDeque::new(),
             receiver,
@@ -205,6 +172,7 @@ impl<'a> Worker<'a> {
         let stamp = file_stamp(path);
         if self.stamps.get(path) != stamp.as_ref() {
             self.documents.retain(|(cached, _)| cached != path);
+            self.page_text_cache.invalidate_path(path);
         }
         let documents = &self.documents;
         self.stamps
@@ -369,17 +337,17 @@ impl<'a> Worker<'a> {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let re = if regex {
-            Some(
-                regex::RegexBuilder::new(query)
-                    .case_insensitive(!match_case)
-                    .build()
-                    .map_err(|err| PdfError::Other(format!("Invalid PDF search regex: {err}")))?,
-            )
+        let pattern = if regex {
+            query.to_string()
         } else {
-            None
+            regex::escape(query)
         };
+        let re = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(!match_case)
+            .build()
+            .map_err(|err| PdfError::Other(format!("Invalid PDF search regex: {err}")))?;
         let _ = self.open_document(path)?;
+        let stamp = file_stamp(path);
         let Some(doc_idx) = self.documents.iter().rposition(|(p, _)| p == path) else {
             return Err(PdfError::Other("PDF document was not loaded".to_string()));
         };
@@ -390,9 +358,25 @@ impl<'a> Worker<'a> {
             if self.is_channel_disconnected() {
                 return Err(PdfError::WorkerGone);
             }
-            let page_hits = {
-                let doc = &self.documents[doc_idx].1;
-                search_single_page(doc, index, query, re.as_ref(), match_case)?
+            let page_idx = index as u16;
+            let page_hits = if let Some(s) = stamp
+                && let Some(cached) = self.page_text_cache.get(path, page_idx, s)
+            {
+                search_cached_page_text(cached, &re)
+            } else {
+                let page_text = {
+                    let doc = &self.documents[doc_idx].1;
+                    let page = doc
+                        .pages()
+                        .get(index)
+                        .map_err(|e| PdfError::Other(e.to_string()))?;
+                    build_page_text(&page, page_idx)?
+                };
+                let hits = search_cached_page_text(&page_text, &re);
+                if let Some(s) = stamp {
+                    self.page_text_cache.insert(path, page_idx, s, page_text);
+                }
+                hits
             };
             for hit in page_hits {
                 matches.push(hit);
@@ -535,15 +519,28 @@ impl<'a> Worker<'a> {
     }
 
     pub(super) fn get_page_text(&mut self, path: &str, index: u16) -> PdfResult<PdfPageText> {
-        let doc = self.open_document(path)?;
-        let pages = doc.pages();
-        if i32::from(index) >= pages.len() {
-            return Err(PdfError::Other("Page index out of bounds".to_string()));
+        let stamp = file_stamp(path);
+        if let Some(s) = stamp
+            && let Some(cached) = self.page_text_cache.get(path, index, s)
+        {
+            return Ok(cached.clone());
         }
-        let page = pages
-            .get(index as i32)
-            .map_err(|e| PdfError::Other(e.to_string()))?;
-        build_page_text(&page, index)
+        let page_text = {
+            let doc = self.open_document(path)?;
+            let pages = doc.pages();
+            if i32::from(index) >= pages.len() {
+                return Err(PdfError::Other("Page index out of bounds".to_string()));
+            }
+            let page = pages
+                .get(index as i32)
+                .map_err(|e| PdfError::Other(e.to_string()))?;
+            build_page_text(&page, index)?
+        };
+        if let Some(s) = stamp {
+            self.page_text_cache
+                .insert(path, index, s, page_text.clone());
+        }
+        Ok(page_text)
     }
 }
 
@@ -645,155 +642,4 @@ fn drain_priority_from_cache(
             };
         let _ = priority.resp.send(rendered);
     }
-}
-
-fn search_single_page(
-    doc: &PdfDocument<'_>,
-    index: i32,
-    query: &str,
-    re: Option<&regex::Regex>,
-    match_case: bool,
-) -> PdfResult<Vec<PdfSearchMatch>> {
-    let page = doc
-        .pages()
-        .get(index)
-        .map_err(|e| PdfError::Other(e.to_string()))?;
-    let text_page = page.text().map_err(|e| PdfError::Other(e.to_string()))?;
-    let to_view = super::geometry::PageToView::for_page(&page);
-    let mut page_text = String::new();
-    let mut char_indices = Vec::new();
-    for c in text_page.chars().iter() {
-        if let Some(ch) = c.unicode_char() {
-            page_text.push(ch);
-            char_indices.push(c.index());
-        }
-    }
-    let raw_matches = match re {
-        Some(re) => regex_page_matches(&text_page, &page_text, &char_indices, re, &to_view),
-        None => pdfium_page_matches(&text_page, &char_indices, query, match_case, &to_view),
-    };
-    // Byte offset of every char, so each match's context is a slice rather
-    // than a walk from the start of the page.
-    let mut offsets: Vec<usize> = page_text.char_indices().map(|(i, _)| i).collect();
-    offsets.push(page_text.len());
-    let last = offsets.len() - 1;
-    let mut out = Vec::new();
-    for (pos, match_len, rects) in raw_matches {
-        if rects.is_empty() {
-            continue;
-        }
-        let start = pos.saturating_sub(48).min(last);
-        let end = (start + match_len + 96).min(last);
-        let context = page_text[offsets[start]..offsets[end]]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        out.push(PdfSearchMatch {
-            page_index: index as u16,
-            context,
-            rects,
-        });
-    }
-    Ok(out)
-}
-
-fn regex_page_matches(
-    text_page: &pdfium_render::prelude::PdfPageText<'_>,
-    page_text: &str,
-    char_indices: &[PdfPageTextCharIndex],
-    re: &regex::Regex,
-    to_view: &super::geometry::PageToView,
-) -> Vec<(usize, usize, Vec<PdfRect>)> {
-    // Matches come in order: count chars from the previous match, not from
-    // the start of the page each time.
-    let mut counted = (0usize, 0usize); // (byte offset, chars before it)
-    re.find_iter(page_text)
-        .filter_map(|found| {
-            counted.1 += page_text[counted.0..found.start()].chars().count();
-            counted.0 = found.start();
-            let match_char_idx = counted.1;
-            let match_char_count = found.as_str().chars().count();
-            if match_char_idx >= char_indices.len() || match_char_count == 0 {
-                return None;
-            }
-            let char_start = char_indices[match_char_idx];
-            let char_end_idx = (match_char_idx + match_char_count - 1).min(char_indices.len() - 1);
-            let char_count = char_indices[char_end_idx] - char_start + 1;
-            let rects = text_page
-                .segments_subset(char_start, char_count)
-                .iter()
-                .map(|segment| {
-                    let bounds = segment.bounds();
-                    to_view.rect(
-                        bounds.left().value,
-                        bounds.bottom().value,
-                        bounds.right().value,
-                        bounds.top().value,
-                    )
-                })
-                .collect::<Vec<_>>();
-            Some((match_char_idx, match_char_count, rects))
-        })
-        .collect()
-}
-
-fn pdfium_page_matches(
-    text_page: &pdfium_render::prelude::PdfPageText<'_>,
-    char_indices: &[PdfPageTextCharIndex],
-    query: &str,
-    match_case: bool,
-    to_view: &super::geometry::PageToView,
-) -> Vec<(usize, usize, Vec<PdfRect>)> {
-    let options = PdfSearchOptions::new().match_case(match_case);
-    let Ok(search) = text_page.search(query, &options) else {
-        return Vec::new();
-    };
-    search
-        .iter(PdfSearchDirection::SearchForward)
-        .map(|segments| {
-            let rects = segments
-                .iter()
-                .map(|segment| {
-                    let bounds = segment.bounds();
-                    to_view.rect(
-                        bounds.left().value,
-                        bounds.bottom().value,
-                        bounds.right().value,
-                        bounds.top().value,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut min_char_index = None;
-            let mut max_char_index = None;
-            for segment in segments.iter() {
-                if let Ok(chars) = segment.chars() {
-                    for ch in chars.iter() {
-                        let idx = ch.index();
-                        if min_char_index.is_none_or(|min| idx < min) {
-                            min_char_index = Some(idx);
-                        }
-                        if max_char_index.is_none_or(|max| idx > max) {
-                            max_char_index = Some(idx);
-                        }
-                    }
-                }
-            }
-            let char_start = min_char_index.unwrap_or(0);
-            let char_count = max_char_index.map_or(0, |max| max - char_start + 1);
-            let page_text_idx = char_indices
-                .binary_search(&char_start)
-                .unwrap_or_else(|x| x);
-            let match_char_count = if char_count > 0 {
-                let end_idx = char_indices
-                    .binary_search(&(char_start + char_count - 1))
-                    .unwrap_or_else(|x| x);
-                end_idx
-                    .checked_sub(page_text_idx)
-                    .map_or(0, |diff| diff + 1)
-            } else {
-                0
-            };
-            (page_text_idx, match_char_count, rects)
-        })
-        .collect()
 }

@@ -13,6 +13,7 @@
 //! * [`pen`] — sample types and the stream feeding captured input to the app.
 //! * [`canvas`] — the iced drawing surface.
 
+pub mod backdrop;
 pub mod camera;
 pub mod canvas;
 pub mod document;
@@ -20,6 +21,7 @@ mod input;
 pub mod pen;
 pub mod radial;
 pub mod raster;
+pub mod snap;
 pub mod stroke;
 pub mod svg;
 
@@ -88,6 +90,35 @@ pub enum Tool {
     Lasso,
 }
 
+/// Pen pressure response curve presets for Wayland/Windows tablets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PressureCurve {
+    /// Light touch reaches full width quickly (`p^0.7`).
+    Soft,
+    /// Unmodified hardware pressure (`p`).
+    #[default]
+    Linear,
+    /// Requires firmer pressure for thick strokes (`p^1.5`).
+    Firm,
+}
+
+impl PressureCurve {
+    pub const ALL: [(&'static str, PressureCurve); 3] = [
+        ("Soft", PressureCurve::Soft),
+        ("Linear", PressureCurve::Linear),
+        ("Firm", PressureCurve::Firm),
+    ];
+
+    pub fn apply(self, pressure: f32) -> f32 {
+        let p = pressure.clamp(0.0, 1.0);
+        match self {
+            PressureCurve::Soft => p.powf(0.7),
+            PressureCurve::Linear => p,
+            PressureCurve::Firm => p.powf(1.5),
+        }
+    }
+}
+
 /// How much of a stroke the eraser takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EraserMode {
@@ -140,6 +171,14 @@ pub const HIGHLIGHTER_SIZE_PRESETS: [(&str, f32); 3] = [("S", 14.0), ("M", 20.0)
 pub fn same_color(a: Color, b: Color) -> bool {
     const EPSILON: f32 = 1.0 / 255.0;
     (a.r - b.r).abs() < EPSILON && (a.g - b.g).abs() < EPSILON && (a.b - b.b).abs() < EPSILON
+}
+
+/// Whether `c` is the theme-adaptive neutral ink (drawn in either Dark or Light mode).
+pub(crate) fn is_neutral_color(c: [f32; 4]) -> bool {
+    let color = Color::from_rgba(c[0], c[1], c[2], c[3]);
+    same_color(color, COLOR_PRESETS[0].1)
+        || same_color(color, crate::design::palette::INK_ON_LIGHT)
+        || same_color(color, crate::design::palette::INK_ON_DARK)
 }
 
 /// Ink colours offered in the toolbar. Tuned for the dark theme.
@@ -241,6 +280,7 @@ pub struct InkState {
     visible: bool,
     pub tool: Tool,
     pub eraser_mode: EraserMode,
+    pub pressure_curve: PressureCurve,
     pub options: StrokeOptions,
     pub color: Color,
     /// Highlighter width, kept separate so switching tools does not clobber
@@ -288,6 +328,9 @@ pub struct InkState {
     /// the pen, then recorded once on release as a single undoable step.
     drag_from: Option<Vec2>,
     drag_total: Vec2,
+    /// Page-space anchor and timestamp of the latest stillness window during a
+    /// pen stroke, for hold-to-snap (~280 ms dwell).
+    dwell_anchor: Option<(Vec2, std::time::Instant)>,
 }
 
 impl Default for InkState {
@@ -302,6 +345,7 @@ impl InkState {
             visible: false,
             tool: Tool::Pen,
             eraser_mode: EraserMode::default(),
+            pressure_curve: PressureCurve::default(),
             options: StrokeOptions::default(),
             // Start on a real swatch so the palette shows a selection from the
             // first frame.
@@ -325,6 +369,7 @@ impl InkState {
             selection: Vec::new(),
             drag_from: None,
             drag_total: Vec2::new(0.0, 0.0),
+            dwell_anchor: None,
         }
     }
 

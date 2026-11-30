@@ -296,6 +296,13 @@ fn annotation_tools<'a>(
             )))
             .build(),
     };
+    let quote = Button::ghost("Quote")
+        .size(ControlSize::Sm)
+        .icon(Icon::TextLoose)
+        .on_press(Message::Pdf(PdfMessage::QuoteHighlightToCompanion(
+            ann.id.clone(),
+        )))
+        .build();
     let copy = IconButton::new(Icon::Copy, "Copy highlighted text")
         .tooltip_position(PDF_TOOLBAR_TIP)
         .size(ControlSize::Sm)
@@ -308,7 +315,7 @@ fn annotation_tools<'a>(
         .on_press(Message::Pdf(PdfMessage::DeleteHighlight(ann.id.clone())))
         .build();
     vec![
-        row![label("Highlight"), note, linked, copy, delete]
+        row![label("Highlight"), note, quote, linked, copy, delete]
             .spacing(SPACE_1)
             .align_y(Alignment::Center)
             .into(),
@@ -519,7 +526,7 @@ pub fn view_continuous<'a>(props: ContinuousProps<'a>) -> Element<'a, Message, T
                     ),
                 )
             }
-            None => placeholder_page(i, display_size),
+            None => crate::views::pdf_selection_popover::placeholder_page(i, display_size),
         });
     }
     if last + 1 < display.len() {
@@ -755,31 +762,6 @@ fn rendered_page<'a>(
     .style(|_| container::Style {
         background: Some(iced::Background::Color(iced::Color::WHITE)),
         shadow: Elevation::Popover.shadow(),
-        ..Default::default()
-    })
-    .into()
-}
-
-/// A page-sized placeholder, so nothing jumps when the page renders.
-fn placeholder_page<'a>(index: usize, (w, h): (f32, f32)) -> Element<'a, Message, Theme, Renderer> {
-    let role = TextRole::Caption;
-    container(
-        text(format!("Page {}", index + 1))
-            .size(role.size())
-            .font(role.font())
-            .color(tokens().fg_tertiary),
-    )
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
-    .center_x(Length::Fixed(w))
-    .center_y(Length::Fixed(h))
-    .style(|_| container::Style {
-        background: Some(iced::Background::Color(tokens().bg_raised)),
-        border: iced::Border {
-            color: tokens().border_subtle,
-            width: BORDER_WIDTH,
-            radius: 0.0.into(),
-        },
         ..Default::default()
     })
     .into()

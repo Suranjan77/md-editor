@@ -97,11 +97,13 @@ fn build_daily_note_content(
         .unwrap_or_default();
 
     let mut synthesis = collect_synthesis_callouts(vault_root, &entries);
+    synthesis.extend(collect_recent_unlinked_highlights(state, vault_root));
     if let Ok(sessions) = crate::tracker::get_sessions(state)
         && let Some(line) = last_study_day_line(&sessions, date)
     {
         synthesis.push(line);
     }
+    let activity = collect_daily_activity_summary(vault_root, &entries, state);
 
     let mut out = format!("# {date}\n\n## Tasks\n");
     if prior_tasks.is_empty() {
@@ -122,6 +124,11 @@ fn build_daily_note_content(
     }
 
     out.push_str("\n## Notes\n\n");
+    if let Some(summary) = activity {
+        out.push_str("## Activity\n");
+        out.push_str(&summary);
+        out.push('\n');
+    }
     Ok(out)
 }
 
@@ -196,15 +203,24 @@ fn collect_synthesis_callouts(
     vault_root: &Path,
     entries: &[crate::types::FileEntry],
 ) -> Vec<String> {
+    // Rank notes by modification recency (newest first, deterministic path
+    // tie-break) so active research questions and claims surface ahead of old ones.
+    let mut ranked: Vec<(std::time::SystemTime, &crate::types::FileEntry)> = entries
+        .iter()
+        .filter(|e| !e.is_dir && !e.path.starts_with("daily/"))
+        .filter(|e| is_markdown_path(&vault_root.join(&e.path)))
+        .map(|e| {
+            let mtime = fs::metadata(vault_root.join(&e.path))
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (mtime, e)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+
     let mut items = Vec::new();
-    for entry in entries {
-        if entry.is_dir || entry.path.starts_with("daily/") {
-            continue;
-        }
+    for (_, entry) in ranked {
         let abs = vault_root.join(&entry.path);
-        if !is_markdown_path(&abs) {
-            continue;
-        }
         let Ok(content) = fs::read_to_string(&abs) else {
             continue;
         };
@@ -221,6 +237,109 @@ fn collect_synthesis_callouts(
         }
     }
     items
+}
+
+const MAX_UNLINKED_HIGHLIGHTS: usize = 3;
+
+/// Surface recent PDF highlights that have not yet been linked into a note.
+fn collect_recent_unlinked_highlights(state: &AppState, vault_root: &Path) -> Vec<String> {
+    let scope = AppState::pdf_scope_prefix_for_root(vault_root);
+    let Ok(db) = state.db.lock() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = db.prepare(
+        "SELECT d.vault_relative_path, a.page_index, a.id, a.selected_text
+         FROM pdf_annotations a
+         JOIN pdf_documents d ON a.document_id = d.document_id
+         WHERE a.kind = 'highlight'
+           AND (a.linked_note_path IS NULL OR TRIM(a.linked_note_path) = '')
+           AND substr(d.document_id, 1, length(?1)) = ?1
+         ORDER BY a.updated_at DESC
+         LIMIT ?2",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map(
+        rusqlite::params![scope, MAX_UNLINKED_HIGHLIGHTS as i64],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        },
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (rel_path, page_idx, id, text) in rows.flatten() {
+        let snippet = truncate_chars(&text, 100);
+        if snippet.is_empty() {
+            continue;
+        }
+        let stem = Path::new(&rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&rel_path);
+        let page = page_idx.max(0) + 1;
+        let encoded = rel_path.replace(' ', "%20");
+        out.push(format!(
+            "- **Unlinked highlight** ([{stem}, p. {page}](pdf://{encoded}?page={page}&annotation={id})): \"{snippet}\""
+        ));
+    }
+    out
+}
+
+/// Concise summary of notes edited and PDFs read in the last 24 hours.
+fn collect_daily_activity_summary(
+    vault_root: &Path,
+    entries: &[crate::types::FileEntry],
+    state: &AppState,
+) -> Option<String> {
+    let now = std::time::SystemTime::now();
+    let cutoff = now.checked_sub(std::time::Duration::from_secs(24 * 60 * 60))?;
+    let notes_edited = entries
+        .iter()
+        .filter(|e| !e.is_dir && !e.path.starts_with("daily/"))
+        .filter(|e| is_markdown_path(&vault_root.join(&e.path)))
+        .filter(|e| {
+            fs::metadata(vault_root.join(&e.path))
+                .and_then(|m| m.modified())
+                .is_ok_and(|m| m >= cutoff)
+        })
+        .count();
+
+    let cutoff_secs = cutoff
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let scope = AppState::pdf_scope_prefix_for_root(vault_root);
+    let pdfs_read: usize = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM pdf_documents
+                 WHERE substr(document_id, 1, length(?1)) = ?1
+                   AND updated_at >= ?2",
+                rusqlite::params![scope, cutoff_secs],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+
+    if notes_edited == 0 && pdfs_read == 0 {
+        return None;
+    }
+    let note_word = if notes_edited == 1 { "note" } else { "notes" };
+    let pdf_word = if pdfs_read == 1 { "PDF" } else { "PDFs" };
+    Some(format!(
+        "- **Recent Activity (24h)**: {notes_edited} {note_word} edited · {pdfs_read} {pdf_word} read"
+    ))
 }
 
 fn extract_callouts(content: &str) -> Vec<(&'static str, String)> {

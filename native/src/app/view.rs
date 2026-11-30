@@ -27,6 +27,8 @@ impl MdEditor {
                 tool: self.ink.tool,
                 eraser_mode: self.ink.eraser_mode,
                 paper: self.ink.document.paper,
+                paper_tone: self.ink.document.paper_tone,
+                pressure_curve: self.ink.pressure_curve,
                 size: if self.ink.tool == crate::ink::Tool::Highlighter {
                     self.ink.highlighter_size
                 } else {
@@ -219,6 +221,7 @@ impl MdEditor {
                     Message::Editor(EditorMessage::CaretView(view))
                 })
                 .layout_revision(pane.editor.layout_revision())
+                .drifted_crops(&pane.editor.drifted_crops)
                 .completion_open(pane.editor.completion.is_some())
                 .id(pane.id.editor_widget_id()),
             )
@@ -250,6 +253,7 @@ impl MdEditor {
                         EDITOR_PADDING,
                         pane.editor.viewport_width,
                     )
+                    .map(Message::Editor)
                 ]
                 .height(Length::Fill)
                 .into(),
@@ -363,9 +367,19 @@ impl MdEditor {
         })
         .height(Length::Fill);
         // Reports the pane's real size for fit-to-width (see `PdfPane::viewport_width`).
-        let pdf_pages = iced::widget::sensor(pdf_pages)
-            .on_show(|size| Message::Pdf(PdfMessage::ViewportMeasured(size)))
-            .on_resize(|size| Message::Pdf(PdfMessage::ViewportMeasured(size)));
+        let pdf_pages: Element<'_, Message, Theme, iced::Renderer> =
+            iced::widget::sensor(pdf_pages)
+                .on_show(|size| Message::Pdf(PdfMessage::ViewportMeasured(size)))
+                .on_resize(|size| Message::Pdf(PdfMessage::ViewportMeasured(size)))
+                .into();
+        let pdf_pages: Element<'_, Message, Theme, iced::Renderer> = if pane.pdf.selection.is_some()
+        {
+            iced::widget::stack![pdf_pages, views::pdf_selection_popover::selection_popover(),]
+                .height(Length::Fill)
+                .into()
+        } else {
+            pdf_pages
+        };
 
         let search_bar: Element<'_, Message, Theme, iced::Renderer> = if pdf_search_active {
             views::pdf_viewer::search_bar(

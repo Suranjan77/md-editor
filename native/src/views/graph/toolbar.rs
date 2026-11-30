@@ -162,6 +162,30 @@ fn filter_row<'a>(
             Some(Icon::Info),
             Message::Graph(GraphMessage::ShowOrphansToggled(!state.show_orphans)),
         ),
+        filter_chip(
+            "Ungrounded",
+            state.lens == crate::graph_state::GraphLens::UngroundedClaims,
+            Some(Icon::WarningCircle),
+            Message::Graph(GraphMessage::LensToggled(
+                crate::graph_state::GraphLens::UngroundedClaims,
+            )),
+        ),
+        filter_chip(
+            "Contradictions",
+            state.lens == crate::graph_state::GraphLens::ContradictionClusters,
+            Some(Icon::Network),
+            Message::Graph(GraphMessage::LensToggled(
+                crate::graph_state::GraphLens::ContradictionClusters,
+            )),
+        ),
+        filter_chip(
+            "Unprocessed PDFs",
+            state.lens == crate::graph_state::GraphLens::UnprocessedPapers,
+            Some(Icon::FilePdf),
+            Message::Graph(GraphMessage::LensToggled(
+                crate::graph_state::GraphLens::UnprocessedPapers,
+            )),
+        ),
     ];
     if state.filters_active() || !query.is_empty() {
         secondary.push(

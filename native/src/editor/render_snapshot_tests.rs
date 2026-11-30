@@ -132,8 +132,16 @@ fn caches() -> (ImageCache, MathCache) {
     .enumerate()
     {
         math.insert(
-            tex.to_string(),
-            MathRender::uniform(fake_handle(10 + i as u8), fake_handle(20 + i as u8), w, h),
+            (tex.to_string(), false),
+            MathRender::new(fake_handle(10 + i as u8), w, h),
+        );
+        math.insert(
+            (tex.to_string(), true),
+            MathRender::new(
+                fake_handle(20 + i as u8),
+                w * crate::editor::renderer::MATH_BLOCK_SCALE,
+                h * crate::editor::renderer::MATH_BLOCK_SCALE,
+            ),
         );
     }
     (images, math)

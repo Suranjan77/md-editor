@@ -86,6 +86,7 @@ impl MdEditor {
             self.ui.toast = Some(format!("Failed to save margin ink: {e}"));
         } else {
             self.pdf.annotations.entry(page).or_default().push(ann);
+            self.sync_same_pdf_annotations();
         }
         Task::none()
     }
@@ -126,6 +127,7 @@ impl MdEditor {
         if let Some(anns) = self.pdf.annotations.get_mut(&page) {
             anns.retain(|a| !deleted_ids.iter().any(|d| d == &a.id));
         }
+        self.sync_same_pdf_annotations();
         Task::none()
     }
 
@@ -150,6 +152,7 @@ impl MdEditor {
         if let Some(anns) = self.pdf.annotations.get_mut(&page) {
             anns.retain(|a| a.id != id);
         }
+        self.sync_same_pdf_annotations();
         Task::none()
     }
 }

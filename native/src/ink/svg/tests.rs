@@ -106,3 +106,43 @@ fn rejects_regular_svg_without_ink_metadata() {
     let err = from_svg("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap_err();
     assert!(err.contains("missing ink metadata"), "{err}");
 }
+
+#[test]
+fn v1_loads_as_adaptive_and_v2_round_trips_paper_tone_and_backdrops() {
+    use crate::ink::backdrop::InkBackdrop;
+    use crate::ink::document::PaperTone;
+
+    // v1 JSON without `paper_tone` or `backdrops` loads cleanly as Adaptive.
+    let v1 = r#"{"version":1,"paper":"Dotted","strokes":[]}"#;
+    let loaded_v1 = InkDocument::from_json(v1).expect("v1 loads");
+    assert_eq!(loaded_v1.paper_tone, PaperTone::Adaptive);
+    assert!(loaded_v1.backdrops.is_empty());
+
+    // v2 with Light paper tone + PNG backdrop exports valid standalone SVG
+    // with `<g id="ink-backdrops">` beneath `<g id="ink-strokes">` and
+    // round-trips lossless `pdf://` metadata.
+    let mut doc = InkDocument::new();
+    doc.paper_tone = PaperTone::Light;
+    doc.backdrops.push(InkBackdrop::from_png_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        Vec2::new(20.0, 30.0),
+        240.0,
+        120.0,
+        Some("pdf://papers/a.pdf?page=2&crop=10,20,240,120".into()),
+    ));
+    let svg = to_svg(&doc).expect("export v2 svg");
+    assert!(svg.contains("<rect width=\"100%\" height=\"100%\" fill=\"#fafaf9\"/>"));
+    assert!(svg.contains("<g id=\"ink-backdrops\">"));
+    assert!(svg.contains("data:image/png;base64,"));
+    assert!(
+        svg.find("<g id=\"ink-backdrops\">").unwrap() < svg.find("<g id=\"ink-strokes\">").unwrap()
+    );
+
+    let recovered = from_svg(&svg).expect("round-trip v2 svg");
+    assert_eq!(recovered.paper_tone, PaperTone::Light);
+    assert_eq!(recovered.backdrops.len(), 1);
+    assert_eq!(
+        recovered.backdrops[0].source_uri.as_deref(),
+        Some("pdf://papers/a.pdf?page=2&crop=10,20,240,120")
+    );
+}

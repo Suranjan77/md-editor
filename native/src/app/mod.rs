@@ -579,6 +579,7 @@ impl MdEditor {
             Message::KeyboardShortcut(shortcut) => self.update_shortcuts(shortcut),
             Message::FromPane(pane, message) => self.update_from_pane(pane, *message),
             Message::ToPane(pane, message) => self.update_in_pane(pane, *message),
+            Message::Pane(pane, message) => self.update_in_pane(pane, message.into()),
         }
     }
 }

@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Epistemic lens over the knowledge graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphLens {
+    #[default]
+    All,
+    /// Notes with `[!claim]` callouts lacking any `supports::` / `derives::` edge.
+    UngroundedClaims,
+    /// Nodes participating in `contradicts::` edges plus their 1-hop neighborhood.
+    ContradictionClusters,
+    /// PDFs with highlights in `pdf_annotations` and zero links to notes.
+    UnprocessedPapers,
+}
+
 impl GraphState {
     /// Reduce the vault graph to what the current scope, filters, and query
     /// admit.
@@ -35,11 +48,29 @@ impl GraphState {
                 && (self.show_orphans || node.incoming + node.outgoing > 0);
         }
 
+        if self.lens != GraphLens::All {
+            self.apply_lens_mask(&mut allowed);
+        }
+
         let query = self.query.trim().to_lowercase();
         if !query.is_empty() {
+            let tag_filter = query
+                .strip_prefix('#')
+                .or_else(|| query.strip_prefix("tag:"))
+                .map(|t| t.trim_start_matches('#'))
+                .filter(|t| !t.is_empty());
             let mut matched = vec![false; count];
             for (index, key) in self.search_keys.iter().enumerate() {
-                matched[index] = allowed[index] && key.contains(&query);
+                if !allowed[index] {
+                    continue;
+                }
+                matched[index] = match tag_filter {
+                    Some(tag) => self.snapshot.nodes[index]
+                        .tags
+                        .iter()
+                        .any(|t| md_editor_core::tags::tag_matches_filter(t, tag)),
+                    None => key.contains(&query),
+                };
             }
             // Keep immediate context around matches; a graph search is more
             // useful when the reason a result matters stays visible.
@@ -78,6 +109,78 @@ impl GraphState {
             .map(|(edge, _)| edge.clone())
             .collect();
         GraphSnapshot { nodes, edges }
+    }
+
+    fn apply_lens_mask(&self, allowed: &mut [bool]) {
+        use md_editor_core::types::GraphEdgeKind;
+        let count = self.snapshot.nodes.len();
+        match self.lens {
+            GraphLens::All => {}
+            GraphLens::UngroundedClaims => {
+                let mut grounded = vec![false; count];
+                for (edge, &(src, dst)) in self.snapshot.edges.iter().zip(&self.snapshot_edge_pairs)
+                {
+                    if matches!(edge.kind, GraphEdgeKind::Supports | GraphEdgeKind::Derives) {
+                        if src < count {
+                            grounded[src] = true;
+                        }
+                        if dst < count {
+                            grounded[dst] = true;
+                        }
+                    }
+                }
+                for (i, node) in self.snapshot.nodes.iter().enumerate() {
+                    allowed[i] = allowed[i] && node.has_claim && !grounded[i];
+                }
+            }
+            GraphLens::ContradictionClusters => {
+                let mut core = vec![false; count];
+                for (edge, &(src, dst)) in self.snapshot.edges.iter().zip(&self.snapshot_edge_pairs)
+                {
+                    if edge.kind == GraphEdgeKind::Contradicts {
+                        if src < count && allowed[src] {
+                            core[src] = true;
+                        }
+                        if dst < count && allowed[dst] {
+                            core[dst] = true;
+                        }
+                    }
+                }
+                let mut cluster = core.clone();
+                for &(src, dst) in &self.snapshot_edge_pairs {
+                    if src < count && dst < count {
+                        if core[src] && allowed[dst] {
+                            cluster[dst] = true;
+                        }
+                        if core[dst] && allowed[src] {
+                            cluster[src] = true;
+                        }
+                    }
+                }
+                allowed.copy_from_slice(&cluster);
+            }
+            GraphLens::UnprocessedPapers => {
+                let mut linked_to_note = vec![false; count];
+                for &(src, dst) in &self.snapshot_edge_pairs {
+                    if src < count && dst < count {
+                        let sk = self.snapshot.nodes[src].kind;
+                        let dk = self.snapshot.nodes[dst].kind;
+                        if sk == GraphNodeKind::Pdf && dk == GraphNodeKind::Markdown {
+                            linked_to_note[src] = true;
+                        }
+                        if dk == GraphNodeKind::Pdf && sk == GraphNodeKind::Markdown {
+                            linked_to_note[dst] = true;
+                        }
+                    }
+                }
+                for (i, node) in self.snapshot.nodes.iter().enumerate() {
+                    allowed[i] = allowed[i]
+                        && node.kind == GraphNodeKind::Pdf
+                        && node.has_pdf_highlights
+                        && !linked_to_note[i];
+                }
+            }
+        }
     }
 
     fn local_paths(&self, depth: u8) -> BTreeSet<String> {

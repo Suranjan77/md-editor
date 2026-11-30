@@ -12,8 +12,10 @@ use crate::design::metrics::{
     BORDER_WIDTH, ControlSize, FOCUS_RING_WIDTH, RADIUS_FULL, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::design::{TextRole, tokens};
-use crate::ink::document::PaperStyle;
-use crate::ink::{COLOR_PRESETS, EraserMode, HIGHLIGHTER_SIZE_PRESETS, SIZE_PRESETS, Tool};
+use crate::ink::document::{PaperStyle, PaperTone};
+use crate::ink::{
+    COLOR_PRESETS, EraserMode, HIGHLIGHTER_SIZE_PRESETS, PressureCurve, SIZE_PRESETS, Tool,
+};
 use crate::messages::{InkMessage, Message};
 use crate::ui::{
     BadgeTone, Button, Icon, IconButton, SegmentOption, TooltipPosition, badge, segmented,
@@ -26,6 +28,8 @@ pub struct ToolbarState<'a> {
     pub tool: Tool,
     pub eraser_mode: EraserMode,
     pub paper: PaperStyle,
+    pub paper_tone: PaperTone,
+    pub pressure_curve: PressureCurve,
     pub size: f32,
     pub zoom: f32,
     pub can_undo: bool,
@@ -96,6 +100,20 @@ pub fn toolbar(state: ToolbarState<'_>) -> Element<'_, Message, Theme, Renderer>
         ControlSize::Sm,
     );
 
+    let tones = segmented(
+        PaperTone::ALL
+            .iter()
+            .map(|&(label, tone)| {
+                SegmentOption::new(
+                    label,
+                    state.paper_tone == tone,
+                    Message::Ink(InkMessage::PaperToneSelected(tone)),
+                )
+            })
+            .collect(),
+        ControlSize::Sm,
+    );
+
     let mut items: Vec<Element<'_, Message, Theme, Renderer>> = vec![
         tool(Icon::Pen, "Pen", Tool::Pen),
         tool(Icon::Highlighter, "Highlighter", Tool::Highlighter),
@@ -146,6 +164,9 @@ pub fn toolbar(state: ToolbarState<'_>) -> Element<'_, Message, Theme, Renderer>
             Message::Ink(InkMessage::DeleteSelection),
             state.has_selection,
         ),
+    ]);
+    items.extend(selection_actions(&state));
+    items.extend([
         Button::ghost("Clear")
             .size(ControlSize::Sm)
             .on_press_maybe(state.has_strokes.then_some(Message::Ink(InkMessage::Clear)))
@@ -174,12 +195,71 @@ pub fn toolbar(state: ToolbarState<'_>) -> Element<'_, Message, Theme, Renderer>
         ),
         toolbar_separator(),
         papers,
-        Space::new().width(Length::Fill).into(),
+        tones,
     ]);
+    if state.pen_available {
+        items.push(pressure_curve_control(state.pressure_curve));
+    }
+    items.push(Space::new().width(Length::Fill).into());
 
     items.extend(page_status(&state));
 
     toolbar_frame(items, false)
+}
+
+fn selection_actions<'a>(state: &ToolbarState<'a>) -> Vec<Element<'a, Message, Theme, Renderer>> {
+    vec![
+        action(
+            Icon::Copy,
+            "Duplicate selection",
+            "Ctrl D",
+            Message::Ink(InkMessage::DuplicateSelection),
+            state.has_selection,
+        ),
+        Button::ghost("−")
+            .size(ControlSize::Sm)
+            .on_press_maybe(
+                state
+                    .has_selection
+                    .then_some(Message::Ink(InkMessage::ScaleSelection(0.85))),
+            )
+            .tooltip("Shrink selected strokes", None)
+            .build(),
+        Button::ghost("+")
+            .size(ControlSize::Sm)
+            .on_press_maybe(
+                state
+                    .has_selection
+                    .then_some(Message::Ink(InkMessage::ScaleSelection(1.15))),
+            )
+            .tooltip("Grow selected strokes", None)
+            .build(),
+        Button::ghost("SVG")
+            .size(ControlSize::Sm)
+            .on_press_maybe(
+                state
+                    .has_selection
+                    .then_some(Message::Ink(InkMessage::CopySelectionSvg)),
+            )
+            .tooltip("Copy selected strokes as SVG", None)
+            .build(),
+    ]
+}
+
+fn pressure_curve_control<'a>(current: PressureCurve) -> Element<'a, Message, Theme, Renderer> {
+    segmented(
+        PressureCurve::ALL
+            .iter()
+            .map(|&(label, curve)| {
+                SegmentOption::new(
+                    label,
+                    current == curve,
+                    Message::Ink(InkMessage::PressureCurveSelected(curve)),
+                )
+            })
+            .collect(),
+        ControlSize::Sm,
+    )
 }
 
 /// The right end: pen availability, the page's name, unsaved state, Save and Close.

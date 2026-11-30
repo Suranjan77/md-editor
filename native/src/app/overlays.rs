@@ -120,6 +120,10 @@ impl MdEditor {
             ));
         }
 
+        if let Some(history) = &self.ui.note_history {
+            layers.push(views::history::view(history).map(Message::Shell));
+        }
+
         if let Some(preview_handle) = &self.pdf.link_preview {
             layers.push(self.build_pdf_link_preview(preview_handle));
         }
@@ -128,11 +132,14 @@ impl MdEditor {
         let toast_opacity = self.motion.toast_opacity();
         if toast_opacity > 0.01 || has_persistent {
             layers.push(
-                container(views::toast::view_stack(
-                    &self.ui.toast_queue,
-                    &self.motion.toast_text,
-                    toast_opacity.max(if has_persistent { 1.0 } else { 0.0 }),
-                ))
+                container(
+                    views::toast::view_stack(
+                        &self.ui.toast_queue,
+                        &self.motion.toast_text,
+                        toast_opacity.max(if has_persistent { 1.0 } else { 0.0 }),
+                    )
+                    .map(Message::Shell),
+                )
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::End)

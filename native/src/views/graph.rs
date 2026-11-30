@@ -110,10 +110,15 @@ impl GraphFrame {
         }
     }
 
-    /// The transform that frames every node in `bounds`.
+    /// The transform that frames every node (and its label width) in `bounds`.
     pub(crate) fn fit(&self, bounds: Rectangle) -> ViewTransform {
-        let points: Vec<Point> = (0..self.nodes().len()).map(|i| self.world(i)).collect();
-        fit_transform(&points, bounds)
+        let nodes = self.nodes();
+        let points: Vec<Point> = (0..nodes.len()).map(|i| self.world(i)).collect();
+        let label_half_widths: Vec<f32> = nodes
+            .iter()
+            .map(|n| (n.label.chars().count().min(28) as f32 * 6.5 * 0.5).max(24.0))
+            .collect();
+        fit_transform_with_labels(&points, &label_half_widths, bounds)
     }
 
     /// The transform the label overlay draws with: the shared pan/zoom once
@@ -342,6 +347,9 @@ mod tests {
                 // A steep degree gradient so the cutoff has something to cut.
                 incoming: node_count - index,
                 outgoing: 0,
+                tags: Vec::new(),
+                has_claim: false,
+                has_pdf_highlights: false,
             })
             .collect();
         GraphSnapshot {

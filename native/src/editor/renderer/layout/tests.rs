@@ -136,13 +136,17 @@ fn test_renderer_line_height_permutations() {
             300.0,
         ),
     );
+    let math_handle = iced::widget::image::Handle::from_rgba(10, 10, vec![0; 400]);
     math_cache.insert(
-        "E = mc^2".to_string(),
-        MathRender::uniform(
-            iced::widget::image::Handle::from_rgba(10, 10, vec![0; 400]),
-            iced::widget::image::Handle::from_rgba(10, 10, vec![0; 400]),
-            200.0,
-            50.0,
+        ("E = mc^2".to_string(), false),
+        MathRender::new(math_handle.clone(), 200.0, 50.0),
+    );
+    math_cache.insert(
+        ("E = mc^2".to_string(), true),
+        MathRender::new(
+            math_handle,
+            200.0 * crate::editor::renderer::MATH_BLOCK_SCALE,
+            50.0 * crate::editor::renderer::MATH_BLOCK_SCALE,
         ),
     );
 

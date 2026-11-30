@@ -185,6 +185,13 @@ impl MdEditor {
         let Some(path) = self.active_path.clone() else {
             return;
         };
+        let content = self.editor.buffer.text();
+        let _ = md_editor_core::history::record_checkpoint(
+            &self.state,
+            &path,
+            &content,
+            md_editor_core::history::CheckpointReason::Close,
+        );
         let outgoing = std::mem::take(&mut self.editor.buffer);
         let scroll_y = self.editor.scroll_y;
         self.editor.retain_buffer(path, outgoing, scroll_y);
@@ -319,6 +326,12 @@ impl MdEditor {
         }
         self.showing_pdf = false;
         self.active_panel = ActivePanel::Markdown;
+        let _ = md_editor_core::history::record_checkpoint(
+            &self.state,
+            path,
+            &content,
+            md_editor_core::history::CheckpointReason::Open,
+        );
         self.editor.toc_entries = views::toc::get_toc(&content);
         self.editor.toc_is_synthetic = false;
         let highlight_task = self.highlight_all();

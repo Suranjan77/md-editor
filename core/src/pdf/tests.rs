@@ -1093,3 +1093,32 @@ fn embedded_files_are_listed_and_read_back_by_index_and_name() {
             .is_empty()
     );
 }
+
+#[test]
+fn worker_page_text_cache_hits_on_repeat_text_and_search() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let pdfium = bind_pdfium().expect("pdfium binds");
+    let (_cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let (_prio_tx, prio_rx) = std::sync::mpsc::channel();
+    let visible = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mut worker = worker::Worker::new(&pdfium, cmd_rx, prio_rx, visible);
+    let path = "../tests-fixtures/pdf/dummy.pdf";
+
+    let first = worker.get_page_text(path, 0).expect("extracts page 0");
+    assert_eq!(worker.page_text_cache.misses, 1);
+    assert_eq!(worker.page_text_cache.hits, 0);
+    assert_eq!(worker.page_text_cache.len(), 1);
+
+    let second = worker.get_page_text(path, 0).expect("hits cache");
+    assert_eq!(first.text, second.text);
+    assert_eq!(worker.page_text_cache.hits, 1);
+
+    let hits = worker
+        .search_text(path, "dummy", false, false)
+        .expect("searches cached page");
+    assert!(!hits.is_empty());
+    assert_eq!(
+        worker.page_text_cache.hits, 2,
+        "search should reuse cached PageText"
+    );
+}

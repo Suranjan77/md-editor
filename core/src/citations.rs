@@ -10,6 +10,8 @@ use crate::vault::{
     VaultError, VaultResult, list_all_bib_files, list_all_pdf_files, read_file_capped,
 };
 
+mod pdf_meta;
+
 #[cfg(test)]
 mod tests;
 
@@ -42,12 +44,22 @@ pub fn collect_vault_citations(state: &AppState) -> VaultResult<Vec<CitationEntr
         }
     }
 
-    let pdfs: Vec<String> = list_all_pdf_files(&root)?
-        .into_iter()
-        .map(|abs| rel_path(&abs, &root))
+    let pdf_abs_files = list_all_pdf_files(&root)?;
+    let pdfs: Vec<String> = pdf_abs_files
+        .iter()
+        .map(|abs| rel_path(abs, &root))
         .collect();
+    let mut pdf_meta: BTreeMap<String, pdf_meta::PdfEmbeddedMeta> = BTreeMap::new();
+    for (abs, rel) in pdf_abs_files.iter().zip(&pdfs) {
+        let meta = pdf_meta::read_pdf_metadata(abs);
+        if !meta.is_empty() {
+            pdf_meta.insert(rel.clone(), meta);
+        }
+    }
 
-    Ok(collect_citations_from_vault(&bibs, &pdfs))
+    Ok(collect_citations_from_vault_with_meta(
+        &bibs, &pdfs, &pdf_meta,
+    ))
 }
 
 fn rel_path(abs: &Path, root: &Path) -> String {
@@ -62,6 +74,14 @@ fn rel_path(abs: &Path, root: &Path) -> String {
 pub fn collect_citations_from_vault(
     bib_texts: &[(String, String)],
     pdf_rel_paths: &[String],
+) -> Vec<CitationEntry> {
+    collect_citations_from_vault_with_meta(bib_texts, pdf_rel_paths, &BTreeMap::new())
+}
+
+fn collect_citations_from_vault_with_meta(
+    bib_texts: &[(String, String)],
+    pdf_rel_paths: &[String],
+    pdf_meta: &BTreeMap<String, pdf_meta::PdfEmbeddedMeta>,
 ) -> Vec<CitationEntry> {
     let mut entries_by_key: BTreeMap<String, CitationEntry> = BTreeMap::new();
     for (_, text) in bib_texts {
@@ -83,7 +103,7 @@ pub fn collect_citations_from_vault(
 
     for (idx, pdf) in pdf_rel_paths.iter().enumerate() {
         if !matched_pdfs.contains(&idx) {
-            entries.push(synthesize_pdf_citation(pdf));
+            entries.push(synthesize_pdf_citation(pdf, pdf_meta.get(pdf)));
         }
     }
 
@@ -137,12 +157,68 @@ fn find_matching_pdf<'a>(
     None
 }
 
-fn synthesize_pdf_citation(pdf_path: &str) -> CitationEntry {
+fn synthesize_pdf_citation(
+    pdf_path: &str,
+    embedded: Option<&pdf_meta::PdfEmbeddedMeta>,
+) -> CitationEntry {
     let stem = Path::new(pdf_path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(pdf_path)
         .trim();
+
+    if let Some(meta) = embedded
+        && (meta.title.is_some() || meta.author.is_some())
+    {
+        let author = meta.author.clone().unwrap_or_default();
+        let mut title = meta.title.clone().unwrap_or_default();
+        let year = meta
+            .year
+            .clone()
+            .or_else(|| pdf_meta::year_from_arxiv_id(stem))
+            .or_else(|| extract_year(stem));
+        if let Some(ref doi) = meta.doi
+            && !title.contains(doi)
+        {
+            if !title.is_empty() {
+                title.push_str(" · ");
+            }
+            title.push_str("doi:");
+            title.push_str(doi);
+        } else if let Some(ref arxiv) = meta.arxiv
+            && !title.contains(arxiv)
+        {
+            if !title.is_empty() {
+                title.push_str(" · ");
+            }
+            title.push_str("arXiv:");
+            title.push_str(arxiv);
+        }
+        let short_author = format_authors(&author);
+        let display = match (short_author.is_empty(), year.as_deref()) {
+            (false, Some(y)) => format!("{short_author} ({y})"),
+            (false, None) => short_author.clone(),
+            (true, Some(y)) if !title.is_empty() => format!("{title} ({y})"),
+            (true, _) if !title.is_empty() => title.clone(),
+            _ => stem.to_string(),
+        };
+        let key = {
+            let surname = first_author_surname(&short_author).to_ascii_lowercase();
+            match (surname.len() >= 2, year.as_deref()) {
+                (true, Some(y)) => format!("{surname}{y}"),
+                (true, None) => surname,
+                _ => stem.to_string(),
+            }
+        };
+        return CitationEntry {
+            key,
+            display,
+            title,
+            author,
+            year,
+            pdf_path: Some(pdf_path.to_string()),
+        };
+    }
 
     // Handle "Author - 2017 - Title" convention first.
     let dash_parts: Vec<&str> = stem.split(" - ").map(str::trim).collect();

@@ -62,36 +62,26 @@ pub const EDITOR_ID: &str = "md_editor_note";
 /// A rendered equation. Two bitmaps are rasterized per TeX string: inline
 /// (text style, as `$…$` sits in a line) and block (display style, as `$$…$$`
 /// stands alone, `MATH_BLOCK_SCALE` larger). Each is rasterized for the size
-/// it is drawn at, so it lands 1:1 on device pixels instead of being resampled
-/// at a fractional ratio (which blurs thin strokes). `width`/`height` are the
-/// inline layout size; `block_width`/`block_height` the block's, scale included.
+/// A rasterized LaTeX equation for one display context (inline text-style or
+/// block display-style). Rasterized at the exact device-pixel density it is
+/// drawn at, so it lands 1:1 on device pixels instead of being resampled at a
+/// fractional ratio (which blurs thin strokes). `width`/`height` are the
+/// logical layout size (for block math, `MATH_BLOCK_SCALE` is already included).
 #[derive(Debug, Clone)]
 pub struct MathRender {
-    pub inline_handle: iced::widget::image::Handle,
-    pub block_handle: iced::widget::image::Handle,
+    pub handle: iced::widget::image::Handle,
     pub width: f32,
     pub height: f32,
-    pub block_width: f32,
-    pub block_height: f32,
 }
 
 impl MathRender {
-    /// A render whose block form is its inline form scaled by
-    /// `MATH_BLOCK_SCALE` (tests and previews with stand-in bitmaps).
+    /// Stand-in bitmap render for tests and previews.
     #[cfg(test)]
-    pub fn uniform(
-        inline_handle: iced::widget::image::Handle,
-        block_handle: iced::widget::image::Handle,
-        width: f32,
-        height: f32,
-    ) -> Self {
+    pub fn new(handle: iced::widget::image::Handle, width: f32, height: f32) -> Self {
         Self {
-            inline_handle,
-            block_handle,
+            handle,
             width,
             height,
-            block_width: width * MATH_BLOCK_SCALE,
-            block_height: height * MATH_BLOCK_SCALE,
         }
     }
 }
@@ -99,8 +89,8 @@ impl MathRender {
 /// Decoded images keyed by path: handle plus natural width and height.
 pub type ImageCache = HashMap<String, (iced::widget::image::Handle, f32, f32)>;
 
-/// Rasterized equations keyed by their trimmed TeX source.
-pub type MathCache = HashMap<String, MathRender>;
+/// Rasterized equations keyed by `(trimmed TeX source, is_block)`.
+pub type MathCache = HashMap<(String, bool), MathRender>;
 
 /// Renderer capability needed to measure text.
 trait Measure: iced::advanced::text::Renderer<Font = iced::Font> {}
@@ -118,6 +108,7 @@ pub struct Editor<'a, Message> {
     lines: &'a [StyledLine],
     image_cache: &'a ImageCache,
     math_cache: &'a MathCache,
+    drifted_crops: Option<&'a std::collections::HashSet<String>>,
     search_query: &'a str,
     search_regex: bool,
     search_match_case: bool,
@@ -234,6 +225,7 @@ impl<'a, Message> Editor<'a, Message> {
             lines,
             image_cache,
             math_cache,
+            drifted_crops: None,
             search_query: "",
             search_regex: false,
             search_match_case: false,
@@ -250,6 +242,13 @@ impl<'a, Message> Editor<'a, Message> {
             completion_open: false,
             id: widget::Id::new(EDITOR_ID),
         }
+    }
+
+    /// `pdf://…&crop=` link keys whose source PDF changed on disk (draws an
+    /// amber Drift badge on those figure crops).
+    pub fn drifted_crops(mut self, drifted: &'a std::collections::HashSet<String>) -> Self {
+        self.drifted_crops = Some(drifted);
+        self
     }
 
     /// The id focus operations find this editor by; [`EDITOR_ID`] if unset.

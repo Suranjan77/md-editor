@@ -44,7 +44,7 @@ pub fn line_hash(line: &StyledLine) -> u64 {
 pub fn resource_hash(
     line: &StyledLine,
     image_cache: &HashMap<String, (iced::widget::image::Handle, f32, f32)>,
-    math_cache: &HashMap<String, crate::editor::renderer::MathRender>,
+    math_cache: &crate::editor::renderer::MathCache,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for span in &line.spans {
@@ -57,17 +57,12 @@ pub fn resource_hash(
         }
         if span.is_math || line.is_math_block {
             let tex = span.visible_text(false).trim_matches('$').trim();
+            let is_block = line.is_math_block;
             tex.hash(&mut hasher);
+            is_block.hash(&mut hasher);
             math_cache
-                .get(tex)
-                .map(|m| {
-                    (
-                        m.width.to_bits(),
-                        m.height.to_bits(),
-                        m.block_width.to_bits(),
-                        m.block_height.to_bits(),
-                    )
-                })
+                .get(&(tex.to_string(), is_block))
+                .map(|m| (m.width.to_bits(), m.height.to_bits()))
                 .hash(&mut hasher);
         }
     }

@@ -39,7 +39,7 @@ impl MdEditor {
             // Search arms that mutate only `self.search` are routed to
             // `SearchState::update`; see search_state.rs.
             m @ (SearchMessage::ReplaceChanged(_) | SearchMessage::ToggleReplaceRow) => {
-                self.search.update(Message::Search(m))
+                self.search.update(m).map(Message::Search)
             }
             SearchMessage::RegexToggled(value) => {
                 self.search.regex = value;

@@ -136,8 +136,8 @@ fn math_block_height(line: &StyledLine, math_cache: &MathCache) -> f32 {
     let mut max_h: f32 = MATH_BLOCK_MIN_HEIGHT;
     for span in &line.spans {
         let tex = math_source(span);
-        if let Some(m) = math_cache.get(tex) {
-            max_h = max_h.max(snap_up(m.block_height + MATH_BLOCK_PADDING));
+        if let Some(m) = math_cache.get(&(tex.to_string(), true)) {
+            max_h = max_h.max(snap_up(m.height + MATH_BLOCK_PADDING));
         } else if !tex.is_empty() {
             // Not rendered yet: size for the source, wrapped at a nominal width.
             let visual_lines = tex

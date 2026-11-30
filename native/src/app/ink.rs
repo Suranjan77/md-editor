@@ -71,24 +71,19 @@ impl MdEditor {
                 self.ink.set_paper(paper);
                 Task::none()
             }
-            // Colour and width belong to the active tool: switching to the
-            // highlighter and back must not clobber the pen's settings.
-            InkMessage::ColorSelected(color) => {
-                if self.ink.tool == crate::ink::Tool::Highlighter {
-                    self.ink.highlighter_color = color;
-                } else {
-                    self.ink.color = color;
-                }
+            InkMessage::PaperToneSelected(tone) => {
+                self.ink.set_paper_tone(tone);
                 Task::none()
             }
-            InkMessage::SizeSelected(size) => {
-                if self.ink.tool == crate::ink::Tool::Highlighter {
-                    self.ink.highlighter_size = size;
-                } else {
-                    self.ink.options.size = size;
-                }
+            InkMessage::PressureCurveSelected(curve) => {
+                self.ink.pressure_curve = curve;
                 Task::none()
             }
+            m @ (InkMessage::DuplicateSelection
+            | InkMessage::ScaleSelection(_)
+            | InkMessage::CopySelectionSvg
+            | InkMessage::ColorSelected(_)
+            | InkMessage::SizeSelected(_)) => self.update_ink_selection_and_style(m),
             InkMessage::Pan { dx, dy } => {
                 self.ink.pan_by(crate::ink::stroke::Vec2::new(dx, dy));
                 Task::none()
@@ -297,9 +292,12 @@ impl MdEditor {
                     self.vault.entries =
                         md_editor_core::vault::list_vault(&self.state).unwrap_or_default();
                 }
-                // A note showing this page follows it now, not after the
-                // watcher's debounce.
-                let refresh = self.refresh_note_images(std::slice::from_ref(&path));
+                // Every open note pane showing this page follows it immediately,
+                // never suppressed by `SELF_WRITE_GRACE` or the watcher debounce.
+                let path_for_refresh = path.clone();
+                let refresh = self.for_each_pane(|app| {
+                    app.refresh_note_images(std::slice::from_ref(&path_for_refresh))
+                });
                 if quiet {
                     refresh
                 } else {
@@ -321,9 +319,97 @@ impl MdEditor {
             }
         }
     }
-}
+    fn update_ink_selection_and_style(&mut self, message: InkMessage) -> Task<Message> {
+        match message {
+            InkMessage::DuplicateSelection => {
+                self.ink.duplicate_selection();
+                Task::none()
+            }
+            InkMessage::ScaleSelection(factor) => {
+                self.ink.scale_selection(factor);
+                Task::none()
+            }
+            InkMessage::CopySelectionSvg => {
+                if let Some(svg) = self.ink.selection_as_svg() {
+                    self.ui.toast = Some("Copied selection as SVG".to_string());
+                    return iced::clipboard::write(svg);
+                }
+                Task::none()
+            }
+            InkMessage::ColorSelected(color) => {
+                if self.ink.tool == crate::ink::Tool::Lasso && self.ink.has_selection() {
+                    self.ink.recolor_selection(color);
+                } else if self.ink.tool == crate::ink::Tool::Highlighter {
+                    self.ink.highlighter_color = color;
+                } else {
+                    self.ink.color = color;
+                }
+                Task::none()
+            }
+            InkMessage::SizeSelected(size) => {
+                if self.ink.tool == crate::ink::Tool::Lasso && self.ink.has_selection() {
+                    self.ink.resize_selection_width(size);
+                } else if self.ink.tool == crate::ink::Tool::Highlighter {
+                    self.ink.highlighter_size = size;
+                } else {
+                    self.ink.options.size = size;
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
 
-/// A vault path with its extension removed.
+    /// Handle a file dropped directly onto the ink window: `.ink` / `.ink.svg`
+    /// opens that sketch page; images are embedded as movable/scalable backdrops.
+    pub(super) fn on_ink_file_dropped(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        let path_str = path.to_string_lossy().to_string();
+        if crate::ink::is_sketch_path(&path_str) {
+            if let Some(ref root) = self.vault.root
+                && let Ok(rel) = path.strip_prefix(root)
+            {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                return self.open_ink_page(&rel_str);
+            }
+            self.ui.toast = Some("Drop a sketch from inside the open vault to open it".to_string());
+            return Task::none();
+        }
+        match crate::raster::decode(&path) {
+            Ok(decoded) => {
+                match crate::ink::backdrop::rgba_to_png_bytes(
+                    &decoded.rgba,
+                    decoded.pixel_width,
+                    decoded.pixel_height,
+                ) {
+                    Ok(png) => {
+                        let origin = self
+                            .ink
+                            .camera
+                            .to_page(crate::ink::stroke::Vec2::new(40.0, 40.0));
+                        let max_dim = 480.0f32;
+                        let scale = (max_dim / decoded.width.max(decoded.height).max(1.0)).min(1.0);
+                        let bd = crate::ink::backdrop::InkBackdrop::from_png_bytes(
+                            &png,
+                            origin,
+                            decoded.width * scale,
+                            decoded.height * scale,
+                            None,
+                        );
+                        self.ink.add_backdrop(bd);
+                        self.ui.toast = Some("Added image backdrop to sketch".to_string());
+                    }
+                    Err(e) => {
+                        self.ui.toast = Some(format!("Could not embed backdrop: {e}"));
+                    }
+                }
+            }
+            Err(_) => {
+                self.ui.toast = Some("Drop an image or .ink.svg onto the ink canvas".to_string());
+            }
+        }
+        Task::none()
+    }
+}
 ///
 /// Only a dot in the final component counts: a directory like `course-v1.2/`
 /// must not be truncated.

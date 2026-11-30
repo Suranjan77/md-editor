@@ -38,7 +38,7 @@ impl MdEditor {
             m @ (VaultMessage::SidebarToggle
             | VaultMessage::SidebarFilterChanged(_)
             | VaultMessage::SidebarFolderToggled(_)
-            | VaultMessage::SidebarSelectionCleared) => self.vault.update(Message::Vault(m)),
+            | VaultMessage::SidebarSelectionCleared) => self.vault.update(m).map(Message::Vault),
             VaultMessage::SidebarKeyNav(nav) => self.on_sidebar_key_nav(nav),
             VaultMessage::SidebarFileClicked(path) => self.on_sidebar_file_clicked(path),
             VaultMessage::OpenToSide(path) => {
@@ -73,7 +73,7 @@ impl MdEditor {
             | VaultMessage::PdfLinkNoteFolderSelected(_)
             | VaultMessage::PdfLinkNoteFileSelected(_)
             | VaultMessage::PdfLinkNotePickerSearchChanged(_)
-            | VaultMessage::NameModalCancel) => self.ui.update(Message::Vault(m)),
+            | VaultMessage::NameModalCancel) => self.ui.update_modal(m),
             VaultMessage::NameModalSubmit(input) => self.on_name_modal_submit(input),
             VaultMessage::DeleteFile(path) => self.on_delete_file(path),
             VaultMessage::NameModalSubmitCurrent => self.on_name_modal_submit_current(),
@@ -199,8 +199,7 @@ impl MdEditor {
                 None => Task::none(),
             };
         }
-        self.ui
-            .update(Message::Vault(VaultMessage::NameModalSubmitCurrent))
+        self.ui.update_modal(VaultMessage::NameModalSubmitCurrent)
     }
 
     fn on_vault_files_changed(&mut self, paths: Vec<String>) -> Task<Message> {

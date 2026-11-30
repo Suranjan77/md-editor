@@ -102,16 +102,16 @@ impl TrackerState {
 
     /// Handle a `Tracker*` message. Returns a task; toasts are emitted as
     /// [`ShellMessage::ShowToast`] so the shell owns the actual toast field.
-    pub fn update(&mut self, message: Message, state: &AppState) -> Task<Message> {
+    pub fn update(&mut self, message: ShellMessage, state: &AppState) -> Task<ShellMessage> {
         match message {
-            Message::Shell(ShellMessage::TrackerToggle) => {
+            ShellMessage::TrackerToggle => {
                 self.visible = !self.visible;
                 if self.visible {
                     self.reload_from_disk(state);
                 }
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerStart) => {
+            ShellMessage::TrackerStart => {
                 let now = Instant::now();
                 self.running = true;
                 self.started_at = Some(now);
@@ -122,7 +122,7 @@ impl TrackerState {
                 ));
                 toast("Study timer started")
             }
-            Message::Shell(ShellMessage::TrackerStop) => {
+            ShellMessage::TrackerStop => {
                 let mut task = Task::none();
                 let summary = self
                     .context
@@ -149,33 +149,33 @@ impl TrackerState {
                 self.running = false;
                 task
             }
-            Message::Shell(ShellMessage::TrackerTabSelected(tab)) => {
+            ShellMessage::TrackerTabSelected(tab) => {
                 self.tab = tab;
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerProjectStatusChanged(id, status)) => {
+            ShellMessage::TrackerProjectStatusChanged(id, status) => {
                 let key = format!("proj_{}", id);
                 if md_editor_core::tracker::set_kv(state, &key, &status).is_ok() {
                     self.kv.insert(key, status);
                 }
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerGateToggled(gate_id, item, item_idx)) => {
+            ShellMessage::TrackerGateToggled(gate_id, item, item_idx) => {
                 let keys = views::tracker::gate_completion_keys(&gate_id, &item, item_idx);
                 self.toggle_bool_kv_with_legacy(state, keys);
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerReadingToggled(section, item, item_idx)) => {
+            ShellMessage::TrackerReadingToggled(section, item, item_idx) => {
                 let keys = views::tracker::reading_completion_keys(&section, &item, item_idx);
                 self.toggle_bool_kv_with_legacy(state, keys);
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerConfigEdited(action)) => {
+            ShellMessage::TrackerConfigEdited(action) => {
                 self.config_content.perform(action);
                 self.config_json = self.config_content.text();
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerConfigSave) => {
+            ShellMessage::TrackerConfigSave => {
                 match views::tracker::parse_config(&self.config_json) {
                     Ok(_) => {
                         if md_editor_core::config::set_sys_config(
@@ -193,20 +193,20 @@ impl TrackerState {
                     Err(err) => toast(format!("Invalid tracker JSON: {}", err)),
                 }
             }
-            Message::Shell(ShellMessage::TrackerManualDateChanged(value)) => {
+            ShellMessage::TrackerManualDateChanged(value) => {
                 self.manual_date = value;
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerManualHoursChanged(value)) => {
+            ShellMessage::TrackerManualHoursChanged(value) => {
                 self.manual_hours = value;
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerManualNotesChanged(value)) => {
+            ShellMessage::TrackerManualNotesChanged(value) => {
                 self.manual_notes = value;
                 Task::none()
             }
-            Message::Shell(ShellMessage::TrackerManualAdd) => self.add_manual_session(state),
-            Message::Shell(ShellMessage::TrackerSessionDelete(id)) => {
+            ShellMessage::TrackerManualAdd => self.add_manual_session(state),
+            ShellMessage::TrackerSessionDelete(id) => {
                 match md_editor_core::tracker::delete_session(state, id) {
                     Ok(()) => {
                         self.refresh_sessions(state);
@@ -309,7 +309,7 @@ impl TrackerState {
         }
     }
 
-    fn add_manual_session(&mut self, state: &AppState) -> Task<Message> {
+    fn add_manual_session(&mut self, state: &AppState) -> Task<ShellMessage> {
         let date = match chrono::NaiveDate::parse_from_str(self.manual_date.trim(), "%Y-%m-%d") {
             Ok(date) => date.format("%Y-%m-%d").to_string(),
             Err(_) => return toast("Enter a valid date in YYYY-MM-DD format"),
@@ -342,6 +342,6 @@ impl TrackerState {
     }
 }
 
-fn toast(message: impl Into<String>) -> Task<Message> {
-    Task::done(Message::Shell(ShellMessage::ShowToast(message.into())))
+fn toast(message: impl Into<String>) -> Task<ShellMessage> {
+    Task::done(ShellMessage::ShowToast(message.into()))
 }

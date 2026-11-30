@@ -47,9 +47,11 @@ pub fn index_vault_for_generation(
     let mut changed: Vec<Changed> = Vec::new();
     let mut on_disk: Vec<String> = Vec::new();
     let mut for_graph: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut assets: Vec<PathBuf> = Vec::new();
     for entry in entries.iter().filter(|e| !e.is_dir) {
         let abs = root.join(&entry.path);
         if !is_markdown_path(&abs) {
+            assets.push(abs);
             continue;
         }
         let (size, modified_ns) = size_and_mtime_ns(&abs);
@@ -78,7 +80,7 @@ pub fn index_vault_for_generation(
     }
     let notes = for_graph.len();
     let mut index = FileIndex::new(root.clone());
-    index.rebuild_from_links(for_graph);
+    index.rebuild_from_links_with_assets(for_graph, assets);
 
     let pdfs = collect_vault_pdfs(state, &root, &entries, &known, fresh, &mut changed);
     on_disk.extend(pdfs.iter().map(|(_, rel, _, _)| rel.clone()));

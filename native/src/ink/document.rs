@@ -17,8 +17,47 @@ use super::stroke::{self, InkPoint, Vec2};
 const SELECTION_THRESHOLD: f32 = 0.6;
 
 /// Current on-disk format version. Bumped when the layout changes in a way
-/// older readers cannot handle.
-pub const FORMAT_VERSION: u32 = 1;
+/// older readers cannot handle. Version 1 files load seamlessly as
+/// `PaperTone::Adaptive` with no backdrops.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Page background tone stored in `.ink.svg` v2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PaperTone {
+    /// Follow the active app / viewer theme (default; v1 loads as Adaptive).
+    #[default]
+    Adaptive,
+    /// Fixed dark paper with light neutral ink.
+    Dark,
+    /// Fixed light paper with dark neutral ink.
+    Light,
+}
+
+impl PaperTone {
+    pub const ALL: [(&'static str, PaperTone); 3] = [
+        ("Auto", PaperTone::Adaptive),
+        ("Dark", PaperTone::Dark),
+        ("Light", PaperTone::Light),
+    ];
+
+    /// Neutral ink colour for strokes drawn on this paper tone.
+    pub fn neutral_ink_color(self) -> iced::Color {
+        match self {
+            PaperTone::Adaptive => crate::design::tokens().doc_text,
+            PaperTone::Dark => crate::design::palette::INK_ON_DARK,
+            PaperTone::Light => crate::design::palette::INK_ON_LIGHT,
+        }
+    }
+
+    /// Paper background colour for the ink canvas.
+    pub fn background_color(self) -> iced::Color {
+        match self {
+            PaperTone::Adaptive => crate::design::tokens().bg_canvas,
+            PaperTone::Dark => crate::design::DARK.bg_canvas,
+            PaperTone::Light => crate::design::LIGHT.bg_canvas,
+        }
+    }
+}
 
 /// What kind of mark a stroke is.
 ///
@@ -262,6 +301,10 @@ pub struct InkDocument {
     strokes: Vec<InkStroke>,
     /// Background ruling. A property of the page, so it travels with the file.
     pub paper: PaperStyle,
+    /// Paper tone (`Adaptive`, `Dark`, `Light`). Travels with `.ink.svg` v2.
+    pub paper_tone: PaperTone,
+    /// Movable/scalable image and PDF-crop backdrop layers beneath strokes.
+    pub backdrops: Vec<super::backdrop::InkBackdrop>,
     undo_stack: Vec<InkOp>,
     redo_stack: Vec<InkOp>,
     /// Edits collected since [`InkDocument::begin_batch`], if a gesture is in
@@ -551,11 +594,101 @@ impl InkDocument {
         }
     }
 
+    /// Replace stroke `index` with `replacement` as a single undoable step
+    /// (used by hold-to-snap so one `Ctrl+Z` reverts to the raw stroke, and by
+    /// lasso recolor/width/scale edits).
+    pub fn replace_stroke(&mut self, index: usize, replacement: InkStroke) {
+        if index >= self.strokes.len() {
+            return;
+        }
+        let original = std::mem::replace(&mut self.strokes[index], replacement.clone());
+        self.record(InkOp::Replaced {
+            index,
+            original,
+            replacements: vec![replacement],
+        });
+    }
+
+    /// Recolour every stroke in `indices` as a single undoable batch.
+    pub fn recolor_strokes(&mut self, indices: &[usize], color: [f32; 4]) {
+        if indices.is_empty() {
+            return;
+        }
+        self.begin_batch();
+        for &idx in indices {
+            if let Some(mut s) = self.strokes.get(idx).cloned() {
+                s.color = [color[0], color[1], color[2], s.color[3]];
+                self.replace_stroke(idx, s);
+            }
+        }
+        self.end_batch();
+    }
+
+    /// Set the stroke width of every stroke in `indices` as one undoable batch.
+    pub fn resize_stroke_widths(&mut self, indices: &[usize], size: f32) {
+        if indices.is_empty() {
+            return;
+        }
+        self.begin_batch();
+        for &idx in indices {
+            if let Some(mut s) = self.strokes.get(idx).cloned() {
+                s.size = size;
+                self.replace_stroke(idx, s);
+            }
+        }
+        self.end_batch();
+    }
+
+    /// Scale every stroke in `indices` uniformly around `pivot` as one undoable batch.
+    pub fn scale_strokes(&mut self, indices: &[usize], pivot: Vec2, factor: f32) {
+        if indices.is_empty() || !factor.is_finite() || factor <= 0.05 {
+            return;
+        }
+        self.begin_batch();
+        for &idx in indices {
+            if let Some(mut s) = self.strokes.get(idx).cloned() {
+                for pt in &mut s.points {
+                    pt[0] = pivot.x + (pt[0] - pivot.x) * factor;
+                    pt[1] = pivot.y + (pt[1] - pivot.y) * factor;
+                }
+                self.replace_stroke(idx, s);
+            }
+        }
+        self.end_batch();
+    }
+
+    /// Duplicate every stroke in `indices` shifted by `offset` as one undoable
+    /// batch, returning the new strokes' indices.
+    pub fn duplicate_strokes(&mut self, indices: &[usize], offset: Vec2) -> Vec<usize> {
+        if indices.is_empty() {
+            return Vec::new();
+        }
+        let clones: Vec<InkStroke> = indices
+            .iter()
+            .filter_map(|&idx| self.strokes.get(idx).cloned())
+            .map(|mut s| {
+                s.translate(offset);
+                s
+            })
+            .collect();
+        let mut new_indices = Vec::with_capacity(clones.len());
+        self.begin_batch();
+        for stroke in clones {
+            let idx = self.strokes.len();
+            self.push(stroke);
+            new_indices.push(idx);
+        }
+        self.end_batch();
+        new_indices
+    }
+
     /// Serialize to the on-disk JSON representation.
     pub fn to_json(&self) -> Result<String, String> {
         let file = InkFile {
             version: FORMAT_VERSION,
             paper: self.paper,
+            paper_tone: self.paper_tone,
+            backdrops: self.backdrops.clone(),
             strokes: self.strokes.clone(),
         };
         serde_json::to_string(&file).map_err(|e| format!("Failed to encode ink document: {e}"))
@@ -579,6 +712,8 @@ impl InkDocument {
         Ok(Self {
             strokes: file.strokes,
             paper: file.paper,
+            paper_tone: file.paper_tone,
+            backdrops: file.backdrops,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending: None,
@@ -592,6 +727,12 @@ struct InkFile {
     /// Defaulted so pages written before paper styles existed still load.
     #[serde(default)]
     paper: PaperStyle,
+    /// Defaulted so v1 files load as `PaperTone::Adaptive`.
+    #[serde(default)]
+    paper_tone: PaperTone,
+    /// Defaulted so v1 files load with no backdrops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backdrops: Vec<super::backdrop::InkBackdrop>,
     strokes: Vec<InkStroke>,
 }
 

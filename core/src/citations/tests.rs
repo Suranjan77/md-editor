@@ -107,3 +107,24 @@ fn handles_multibyte_utf8_authors_without_panic() {
     assert_eq!(parsed[0].author, "ABücher et al.");
     assert_eq!(parsed[0].display, "ABücher et al. (2023)");
 }
+
+#[test]
+fn extracts_embedded_pdf_metadata_for_raw_downloaded_pdfs() {
+    let raw_pdf = b"%PDF-1.7\n1 0 obj\n<< /Title (Attention Is All You Need) /Author (Ashish Vaswani and Noam Shazeer) /CreationDate (D:20170612000000Z) /Subject (arXiv:1706.03762v7 doi:10.48550/arXiv.1706.03762) >>\nendobj\n%%EOF";
+    let meta = pdf_meta::extract_pdf_metadata_from_bytes(raw_pdf);
+    assert_eq!(meta.title.as_deref(), Some("Attention Is All You Need"));
+    assert_eq!(
+        meta.author.as_deref(),
+        Some("Ashish Vaswani and Noam Shazeer")
+    );
+    assert_eq!(meta.year.as_deref(), Some("2017"));
+    assert_eq!(meta.arxiv.as_deref(), Some("1706.03762v7"));
+    assert_eq!(meta.doi.as_deref(), Some("10.48550/arXiv.1706.03762"));
+
+    let entry = synthesize_pdf_citation("papers/1706.03762.pdf", Some(&meta));
+    assert_eq!(entry.key, "vaswani2017");
+    assert_eq!(entry.display, "Vaswani & Shazeer (2017)");
+    assert!(entry.title.contains("Attention Is All You Need"));
+    assert!(entry.title.contains("doi:10.48550/arXiv.1706.03762"));
+    assert_eq!(entry.pdf_path.as_deref(), Some("papers/1706.03762.pdf"));
+}

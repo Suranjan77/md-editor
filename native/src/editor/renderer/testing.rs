@@ -375,8 +375,16 @@ impl View {
     pub fn add_math(&mut self, tex: &str, width: f32, height: f32) {
         let handle = image::Handle::from_rgba(2, 2, vec![7; 16]);
         self.math.insert(
-            tex.to_string(),
-            MathRender::uniform(handle.clone(), handle, width, height),
+            (tex.to_string(), false),
+            MathRender::new(handle.clone(), width, height),
+        );
+        self.math.insert(
+            (tex.to_string(), true),
+            MathRender::new(
+                handle,
+                width * super::MATH_BLOCK_SCALE,
+                height * super::MATH_BLOCK_SCALE,
+            ),
         );
     }
 

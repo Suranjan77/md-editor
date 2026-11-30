@@ -290,8 +290,12 @@ pub(super) fn route_to(pane: PaneId, task: Task<Message>) -> Task<Message> {
 
 /// `message` addressed to `pane`, unless it already names one.
 fn address(pane: PaneId, message: Message) -> Message {
+    use crate::messages::PaneMessage;
     match message {
-        Message::ToPane(..) | Message::FromPane(..) => message,
+        Message::ToPane(..) | Message::FromPane(..) | Message::Pane(..) => message,
+        Message::Editor(m) => Message::Pane(pane, PaneMessage::Editor(m)),
+        Message::Pdf(m) => Message::Pane(pane, PaneMessage::Pdf(m)),
+        Message::Tabs(m) => Message::Pane(pane, PaneMessage::Tabs(m)),
         other => Message::ToPane(pane, Box::new(other)),
     }
 }

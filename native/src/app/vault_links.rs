@@ -209,7 +209,8 @@ impl MdEditor {
                     let (path, is_dir) = rows[idx].clone();
                     if is_dir {
                         self.vault
-                            .update(Message::Vault(VaultMessage::SidebarFolderToggled(path)))
+                            .update(VaultMessage::SidebarFolderToggled(path))
+                            .map(Message::Vault)
                     } else {
                         self.on_sidebar_file_clicked(path)
                     }

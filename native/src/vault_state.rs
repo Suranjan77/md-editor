@@ -6,7 +6,7 @@ use iced::Task;
 
 use md_editor_core::types::{BacklinkItem, FileEntry};
 
-use crate::messages::{Message, VaultMessage};
+use crate::messages::VaultMessage;
 
 pub struct VaultState {
     pub root: Option<String>,
@@ -56,17 +56,17 @@ impl VaultState {
     }
 
     /// Handle messages that mutate only this pane's own navigation state.
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: VaultMessage) -> Task<VaultMessage> {
         match message {
-            Message::Vault(VaultMessage::SidebarToggle) => {
+            VaultMessage::SidebarToggle => {
                 self.sidebar_visible = !self.sidebar_visible;
                 Task::none()
             }
-            Message::Vault(VaultMessage::SidebarFilterChanged(query)) => {
+            VaultMessage::SidebarFilterChanged(query) => {
                 self.filter_query = query;
                 Task::none()
             }
-            Message::Vault(VaultMessage::SidebarFolderToggled(path)) => {
+            VaultMessage::SidebarFolderToggled(path) => {
                 self.selected_path = Some(path.clone());
                 if self.expanded_folders.contains(&path) {
                     self.expanded_folders.remove(&path);
@@ -75,7 +75,7 @@ impl VaultState {
                 }
                 Task::none()
             }
-            Message::Vault(VaultMessage::SidebarSelectionCleared) => {
+            VaultMessage::SidebarSelectionCleared => {
                 self.selected_path = None;
                 Task::none()
             }
@@ -136,15 +136,11 @@ mod tests {
         let mut vault = VaultState::new();
         vault.selected_path = Some("notes/a.md".to_string());
 
-        let _ = vault.update(Message::Vault(VaultMessage::SidebarFolderToggled(
-            "notes".to_string(),
-        )));
+        let _ = vault.update(VaultMessage::SidebarFolderToggled("notes".to_string()));
         assert_eq!(vault.selected_path.as_deref(), Some("notes"));
         assert!(vault.expanded_folders.contains("notes"));
 
-        let _ = vault.update(Message::Vault(VaultMessage::SidebarFolderToggled(
-            "notes".to_string(),
-        )));
+        let _ = vault.update(VaultMessage::SidebarFolderToggled("notes".to_string()));
         assert_eq!(vault.selected_path.as_deref(), Some("notes"));
         assert!(!vault.expanded_folders.contains("notes"));
     }
@@ -153,12 +149,10 @@ mod tests {
     fn clicking_empty_space_clears_selection() {
         let mut vault = VaultState::new();
         vault.expanded_folders.insert("notes".to_string());
-        let _ = vault.update(Message::Vault(VaultMessage::SidebarFolderToggled(
-            "notes".to_string(),
-        )));
+        let _ = vault.update(VaultMessage::SidebarFolderToggled("notes".to_string()));
         assert_eq!(vault.selected_path.as_deref(), Some("notes"));
 
-        let _ = vault.update(Message::Vault(VaultMessage::SidebarSelectionCleared));
+        let _ = vault.update(VaultMessage::SidebarSelectionCleared);
         assert_eq!(vault.selected_path, None);
     }
 }

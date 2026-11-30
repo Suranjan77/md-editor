@@ -8,9 +8,14 @@ use syntect::parsing::{ParseState, ScopeStack};
 mod callout;
 pub use callout::Callout;
 mod code;
+mod decorate;
 mod inline;
+mod tags;
 
 use code::*;
+#[cfg(test)]
+use decorate::block_kind;
+use decorate::decorate;
 use inline::*;
 
 /// A styled text span for rendering.
@@ -260,7 +265,19 @@ impl Highlighted {
 
     /// Bring the lines in step with `text`. Returns the range of lines that
     /// were re-highlighted.
+    #[cfg(test)]
     pub fn update(&mut self, text: &str) -> std::ops::Range<usize> {
+        let normalized = text
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.update_rope(&ropey::Rope::from_str(&normalized))
+    }
+
+    /// Bring the lines in step with `rope` without allocating a whole-document
+    /// `String`. Returns the range of lines that were re-highlighted.
+    pub fn update_rope(&mut self, rope: &ropey::Rope) -> std::ops::Range<usize> {
         let theme = crate::design::active_theme();
         if self.theme != Some(theme) {
             *self = Self {
@@ -268,13 +285,9 @@ impl Highlighted {
                 ..Self::default()
             };
         }
-        let texts: Vec<&str> = text.split('\n').collect();
-        let (old_n, new_n) = (self.sources.len(), texts.len());
-        // Whether line 0 opens frontmatter depends on a later line, so it is
-        // decided here and carried in line 0's entry state: when it changes,
-        // re-highlighting starts from the top.
+        let (old_n, new_n) = (self.sources.len(), rope.len_lines());
         let initial = LineState {
-            opens_frontmatter: frontmatter_closes(&texts),
+            opens_frontmatter: frontmatter_closes_rope(rope),
             ..LineState::default()
         };
         let restart = self
@@ -282,23 +295,32 @@ impl Highlighted {
             .first()
             .is_some_and(|first| first.entry != initial);
 
-        let prefix = if restart {
+        let prefix = if restart || old_n == 0 {
             0
         } else {
             self.sources
                 .iter()
-                .zip(&texts)
-                .take_while(|(source, text)| source.text == **text)
+                .zip(rope.lines())
+                .take_while(|(source, slice)| rope_slice_eq(*slice, &source.text))
                 .count()
         };
-        let suffix = self
-            .sources
-            .iter()
-            .rev()
-            .zip(texts.iter().rev())
-            .take(old_n.min(new_n) - prefix)
-            .take_while(|(source, text)| source.text == **text)
-            .count();
+        let suffix = if old_n == 0 || prefix == old_n.min(new_n) {
+            0
+        } else {
+            let max_suffix = old_n.min(new_n) - prefix;
+            let mut s = 0;
+            let mut rev = rope.lines_at(new_n);
+            while s < max_suffix {
+                let Some(slice) = rev.prev() else {
+                    break;
+                };
+                if !rope_slice_eq(slice, &self.sources[old_n - 1 - s].text) {
+                    break;
+                }
+                s += 1;
+            }
+            s
+        };
 
         let mut state = match self.sources.get(prefix) {
             _ if prefix == 0 => initial,
@@ -308,10 +330,9 @@ impl Highlighted {
         let mut lines = Vec::new();
         let mut sources = Vec::new();
         let mut i = prefix;
-        // Index of the first old line that is kept.
         let mut old_resume = old_n;
         let mut converged = false;
-        while i < new_n {
+        for slice in rope.lines_at(prefix).take(new_n - prefix) {
             if i >= new_n - suffix {
                 let old_i = i + old_n - new_n;
                 if self.sources[old_i].entry == state {
@@ -321,10 +342,11 @@ impl Highlighted {
                 }
             }
             let entry = state;
-            let (line, exit, step) = highlight_with_state(&entry, texts[i]);
+            let raw = rope_slice_cow(slice);
+            let (line, exit, step) = highlight_with_state(&entry, &raw);
             lines.push(line);
             sources.push(LineSource {
-                text: texts[i].to_string(),
+                text: raw.into_owned(),
                 entry,
                 step,
             });
@@ -343,6 +365,37 @@ impl Highlighted {
     }
 }
 
+fn rope_slice_eq(slice: ropey::RopeSlice<'_>, expected: &str) -> bool {
+    if let Some(s) = slice.as_str() {
+        return s.trim_end_matches(['\n', '\r']) == expected;
+    }
+    slice.to_string().trim_end_matches(['\n', '\r']) == expected
+}
+
+fn rope_slice_cow(slice: ropey::RopeSlice<'_>) -> std::borrow::Cow<'_, str> {
+    match slice.as_str() {
+        Some(s) => std::borrow::Cow::Borrowed(s.trim_end_matches(['\n', '\r'])),
+        None => {
+            std::borrow::Cow::Owned(slice.to_string().trim_end_matches(['\n', '\r']).to_string())
+        }
+    }
+}
+
+fn frontmatter_closes_rope(rope: &ropey::Rope) -> bool {
+    let mut iter = rope.lines();
+    let Some(first) = iter.next() else {
+        return false;
+    };
+    if rope_slice_cow(first).trim_end() != "---" {
+        return false;
+    }
+    iter.take(FRONTMATTER_MAX_LINES).any(|slice| {
+        let line = rope_slice_cow(slice);
+        let trimmed = line.trim_end();
+        trimmed == "---" || trimmed == "..."
+    })
+}
+
 /// Parse markdown text into styled lines for rendering.
 #[cfg(test)]
 pub fn highlight_markdown(text: &str) -> Vec<StyledLine> {
@@ -355,15 +408,16 @@ const FRONTMATTER_MAX_LINES: usize = 200;
 
 /// Whether `lines` start with YAML frontmatter: `---` alone on the first
 /// line, closed by `---` or `...` alone on a later one.
+#[cfg(test)]
 fn frontmatter_closes(lines: &[&str]) -> bool {
-    let bare = |line: &&str| line.trim_end_matches('\r').trim_end().to_string();
-    lines.first().map(bare).as_deref() == Some("---")
+    lines
+        .first()
+        .is_some_and(|line| line.trim_end_matches('\r').trim_end() == "---")
         && lines
             .iter()
             .skip(1)
             .take(FRONTMATTER_MAX_LINES)
-            .map(bare)
-            .any(|line| line == "---" || line == "...")
+            .any(|line| matches!(line.trim_end_matches('\r').trim_end(), "---" | "..."))
 }
 
 /// Highlight one raw line in `state`, returning the styled line, the state
@@ -604,175 +658,6 @@ fn table_row(
         sl.spans.push(StyledSpan::plain(raw_line)); // Raw text for editing
     }
     sl
-}
-
-/// Document-wide decoration of the line-local results: block ids, merged
-/// display math, and caption numbers. Idempotent, so it can run after every
-/// update over lines it has already decorated.
-fn decorate(lines: &mut [StyledLine], sources: &[LineSource]) {
-    number_blocks(lines, sources);
-    merge_math_blocks(lines, sources);
-    number_captions(lines);
-}
-
-/// Assign block ids: consecutive lines of one code block, math block or
-/// table share an id, and every other line has its own.
-///
-/// Every block is homogeneous — all its lines are of one kind — so consumers
-/// can take a block's kind from any of its lines. Malformed nesting (a `$$`
-/// inside a code fence, say) can make a line continue a block of another
-/// kind; such a line starts a block of its own instead.
-fn number_blocks(lines: &mut [StyledLine], sources: &[LineSource]) {
-    let (mut next, mut open) = (0usize, 0usize);
-    let mut open_kind = None;
-    for (line, source) in lines.iter_mut().zip(sources) {
-        let step = source.step;
-        let kind = block_kind(line);
-        next += step.before as usize;
-        if step.opens {
-            open = next;
-            open_kind = kind;
-        } else if step.continues && kind != open_kind {
-            next += 1;
-            open = next;
-            open_kind = kind;
-        }
-        line.block_id = if step.continues { open } else { next };
-        next += step.after as usize;
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum BlockKind {
-    Code,
-    Math,
-    Table,
-}
-
-fn block_kind(line: &StyledLine) -> Option<BlockKind> {
-    if line.is_code_block {
-        Some(BlockKind::Code)
-    } else if line.is_math_block {
-        Some(BlockKind::Math)
-    } else if line.is_table_row {
-        Some(BlockKind::Table)
-    } else {
-        None
-    }
-}
-
-/// Collect each fenced math block's source onto its opening fence, which
-/// renders the equation, and conceal the lines after it.
-fn merge_math_blocks(lines: &mut [StyledLine], sources: &[LineSource]) {
-    // Start from each line's own presentation, so a line that has left a
-    // math block since the last pass doesn't keep that block's concealment.
-    for (line, source) in lines.iter_mut().zip(sources) {
-        let (display, is_syntax) = match source.step.presentation {
-            Presentation::Own => continue,
-            Presentation::Shown => (None, false),
-            Presentation::Concealed => (Some(String::new()), true),
-        };
-        for span in &mut line.spans {
-            span.display_text = display.clone();
-            span.is_syntax = is_syntax;
-        }
-    }
-
-    let mut idx = 0;
-    while idx < lines.len() {
-        if !(lines[idx].is_math_block && lines[idx].is_block_fence && lines[idx].block_id > 0) {
-            idx += 1;
-            continue;
-        }
-        let block_id = lines[idx].block_id;
-        let mut math_lines: Vec<String> = Vec::new();
-
-        // If the opening fence has some math content (like \begin{align}), include it.
-        let first_trimmed = lines[idx]
-            .spans
-            .first()
-            .map(|s| s.text.trim())
-            .unwrap_or("");
-        if math_env(first_trimmed, "\\begin").is_some() {
-            math_lines.push(first_trimmed.to_string());
-        }
-
-        let mut j = idx + 1;
-        while j < lines.len() && lines[j].block_id == block_id {
-            let first = lines[j].spans.first().map(|s| s.text.as_str());
-            if !lines[j].is_block_fence {
-                if let Some(text) = first {
-                    math_lines.push(text.to_string());
-                }
-            } else if let Some(text) = first.map(str::trim)
-                && math_env(text, "\\end").is_some()
-            {
-                // If the closing fence is \end{...}, include it.
-                math_lines.push(text.to_string());
-            }
-            j += 1;
-        }
-
-        let consolidated = math_lines.join("\n");
-        if let Some(span) = lines[idx].spans.first_mut()
-            && !consolidated.is_empty()
-        {
-            span.display_text = Some(consolidated);
-            span.is_syntax = false;
-            span.is_math = true;
-            span.font_size = 16.0;
-        }
-
-        for hidden in &mut lines[idx + 1..j] {
-            for span in &mut hidden.spans {
-                span.display_text = Some(String::new());
-                span.is_syntax = true;
-            }
-        }
-
-        idx = j;
-    }
-}
-
-/// Assign sequential ids to images, display math blocks, tables and code
-/// blocks, for numbered captions and cross-reference links.
-fn number_captions(lines: &mut [StyledLine]) {
-    let (mut images, mut equations, mut tables, mut code) = (0, 0, 0, 0);
-    let mut seen_math = std::collections::HashSet::new();
-    let mut seen_tables = std::collections::HashSet::new();
-    let mut seen_code = std::collections::HashSet::new();
-
-    for line in lines.iter_mut() {
-        if let Some(first) = line.spans.first_mut()
-            && !first.is_image
-        {
-            first.id = None;
-        }
-        if line.is_math_block && line.block_id > 0 && seen_math.insert(line.block_id) {
-            equations += 1;
-            if let Some(first) = line.spans.first_mut() {
-                first.id = Some(format!("equation-{}", equations));
-            }
-        }
-        if line.is_table_row && line.block_id > 0 && seen_tables.insert(line.block_id) {
-            tables += 1;
-            if let Some(first) = line.spans.first_mut() {
-                first.id = Some(format!("table-{}", tables));
-            }
-        }
-        if line.is_code_block && line.block_id > 0 && seen_code.insert(line.block_id) {
-            code += 1;
-            if let Some(first) = line.spans.first_mut() {
-                first.id = Some(format!("code-{}", code));
-            }
-        }
-        for span in &mut line.spans {
-            if span.is_image {
-                images += 1;
-                span.id = Some(format!("figure-{}", images));
-            }
-        }
-    }
 }
 
 /// The highlighter as it was before it became incremental, kept as a

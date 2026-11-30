@@ -28,3 +28,6 @@ in [`wiki/`](../wiki/Home.md).
 
 - Tag `v1.0.0` (the `md-editor` PKGBUILD's checksum is `SKIP` until then) and publish both
   PKGBUILDs to the AUR when ready.
+- Submit `vendor/winit/md-editor-patches/0001-wayland-tablet-input.patch` upstream to
+  `rust-windowing/winit` so the vendored fork can be dropped once released.
+- Report the two `iced_test` 0.14 headless screenshot bugs upstream to `iced-rs/iced`.

@@ -267,7 +267,7 @@ pub(super) fn parse_inline_spans(text: &str, spans: &mut Vec<StyledSpan>) {
     while i < len {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        let candidates: [(bool, InlineParser); 8] = [
+        let candidates: [(bool, InlineParser); 9] = [
             (c == '`', inline_code),
             (c == '~' && next == Some('~'), strikethrough),
             (c == '*' && next == Some('*'), bold),
@@ -276,6 +276,10 @@ pub(super) fn parse_inline_spans(text: &str, spans: &mut Vec<StyledSpan>) {
             (c == '[' && (i == 0 || chars[i - 1] != '!'), markdown_link),
             (c == '$' && next.is_some_and(|n| n != '$'), inline_math),
             (c == '!' && next == Some('['), image),
+            (
+                c == '#' && (i == 0 || chars[i - 1].is_whitespace()),
+                super::tags::inline_tag,
+            ),
         ];
         let mut parsed = None;
         for (applies, parse) in candidates {

@@ -88,6 +88,14 @@ fn tasks_are_addressed_to_their_pane_once() {
     ));
     assert!(matches!(
         address(PaneId::B, toggle()),
-        Message::ToPane(PaneId::B, _)
+        Message::Pane(PaneId::B, crate::messages::PaneMessage::Editor(_))
+    ));
+    let pane_msg = Message::Pane(
+        PaneId::A,
+        crate::messages::PaneMessage::Editor(crate::messages::EditorMessage::ToggleTOC),
+    );
+    assert!(matches!(
+        address(PaneId::B, pane_msg),
+        Message::Pane(PaneId::A, _)
     ));
 }

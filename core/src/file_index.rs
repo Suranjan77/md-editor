@@ -105,11 +105,14 @@ pub struct FileIndex {
     pub incoming: HashMap<PathBuf, HashSet<PathBuf>>,
     /// The vault root directory
     vault_root: PathBuf,
-    /// Lowercased file stem → the known vault files with that stem. Lets the
-    /// index resolve bare `[[Name]]` links to files in subfolders the same way
-    /// the navigator does (basename match, shortest path wins), so backlinks
-    /// agree with where clicking the link actually navigates.
+    /// Lowercased file stem → the known Markdown vault files with that stem.
+    /// Strictly Markdown-only so extensionless `[[Attention]]` never hijacks
+    /// `notes/Attention.md` to `papers/Attention.pdf`.
     names: HashMap<String, BTreeSet<PathBuf>>,
+    /// Lowercased full filename (`paper.pdf`, `sketch.ink.svg`) → non-Markdown
+    /// vault assets with that exact filename, for collision-safe resolution of
+    /// `[[Paper.pdf]]` and `[[Sketch.ink.svg]]` across subfolders.
+    assets_by_name: HashMap<String, BTreeSet<PathBuf>>,
     /// file path → the wikilink targets written in it, as written. Kept so a
     /// file appearing or disappearing can re-resolve exactly the links that
     /// name it, without re-reading their files.
@@ -123,6 +126,7 @@ impl FileIndex {
             incoming: HashMap::new(),
             vault_root,
             names: HashMap::new(),
+            assets_by_name: HashMap::new(),
             links: HashMap::new(),
         }
     }
@@ -135,6 +139,7 @@ impl FileIndex {
         self.outgoing.clear();
         self.incoming.clear();
         self.names.clear();
+        self.assets_by_name.clear();
         self.links.clear();
         for (path, _) in files {
             self.add_name(path);
@@ -148,18 +153,76 @@ impl FileIndex {
     /// [`FileIndex::rebuild`] from each file's link targets as written (see
     /// [`raw_targets`]), for files that were not re-read.
     pub fn rebuild_from_links(&mut self, files: Vec<(PathBuf, Vec<String>)>) {
+        self.rebuild_from_links_with_assets(files, Vec::new());
+    }
+
+    /// Like [`Self::rebuild_from_links`], also registering non-Markdown vault
+    /// assets (`papers/Paper.pdf`, `sketches/Diag.ink.svg`, etc.) in
+    /// `assets_by_name` before resolving outgoing links.
+    pub fn rebuild_from_links_with_assets(
+        &mut self,
+        files: Vec<(PathBuf, Vec<String>)>,
+        assets: Vec<PathBuf>,
+    ) {
         self.outgoing.clear();
         self.incoming.clear();
         self.names.clear();
+        self.assets_by_name.clear();
         self.links.clear();
         for (path, _) in &files {
             self.add_name(path);
+        }
+        for asset in assets {
+            self.add_asset_name(&asset);
         }
         let paths: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
         self.links.extend(files);
         for path in paths {
             self.resolve_outgoing(&path);
         }
+    }
+
+    /// Replace the non-Markdown asset table and re-resolve all outgoing links.
+    pub fn set_assets(&mut self, assets: impl IntoIterator<Item = PathBuf>) {
+        self.assets_by_name.clear();
+        for asset in assets {
+            self.add_asset_name(&asset);
+        }
+        let paths: Vec<PathBuf> = self.links.keys().cloned().collect();
+        for path in paths {
+            self.resolve_outgoing(&path);
+        }
+    }
+
+    /// Register a non-Markdown vault asset (e.g. `.pdf`, `.ink.svg`) and
+    /// rebind any links naming it.
+    pub fn register_asset(&mut self, path: &Path) -> bool {
+        if crate::vault::is_markdown_path(path) {
+            return false;
+        }
+        let added = self.add_asset_name(path);
+        if added {
+            self.rebind_asset(path);
+        }
+        added
+    }
+
+    /// Remove a non-Markdown vault asset and rebind any links naming it.
+    pub fn remove_asset(&mut self, path: &Path) -> bool {
+        let Some(name) = file_name_lower(path) else {
+            return false;
+        };
+        let Some(set) = self.assets_by_name.get_mut(&name) else {
+            return false;
+        };
+        let removed = set.remove(path);
+        if set.is_empty() {
+            self.assets_by_name.remove(&name);
+        }
+        if removed {
+            self.rebind_asset(path);
+        }
+        removed
     }
 
     /// Extract wikilinks from document text and update the index for a given
@@ -249,6 +312,33 @@ impl FileIndex {
         }
     }
 
+    /// Re-resolve every file with a link whose filename matches `changed`.
+    fn rebind_asset(&mut self, changed: &Path) {
+        let Some(name) = file_name_lower(changed) else {
+            return;
+        };
+        let sources: Vec<PathBuf> = self
+            .links
+            .iter()
+            .filter(|(source, targets)| {
+                targets.iter().any(|encoded| {
+                    let (_, is_sketch, target) = decode_encoded_link(encoded);
+                    if is_sketch {
+                        resolve_md_sketch_target(target, &self.vault_root, source)
+                    } else {
+                        resolve_wikilink_target(target, &self.vault_root, source)
+                    }
+                    .and_then(|candidate| file_name_lower(&candidate))
+                    .is_some_and(|n| n == name)
+                })
+            })
+            .map(|(source, _)| source.clone())
+            .collect();
+        for source in sources {
+            self.resolve_outgoing(&source);
+        }
+    }
+
     /// Resolve a single link target (including optional epistemic/sketch encoding)
     /// to the vault file it points at.
     pub(crate) fn resolve_link(&self, encoded: &str, file_path: &Path) -> Option<PathBuf> {
@@ -257,14 +347,38 @@ impl FileIndex {
             return resolve_md_sketch_target(target, &self.vault_root, file_path);
         }
         let candidate = resolve_wikilink_target(target, &self.vault_root, file_path)?;
+        let (path_part, _) = target.trim().split_once('#').unwrap_or((target.trim(), ""));
+        let qualified = path_part.contains('/') || path_part.starts_with('.');
+
+        // Non-Markdown assets (`.pdf`, `.ink.svg`, images) resolve via the
+        // separate exact-filename table so extensionless `[[Name]]` stays
+        // strictly Markdown-only.
+        if !crate::vault::is_markdown_path(&candidate) {
+            let Some(name) = file_name_lower(&candidate) else {
+                return Some(candidate);
+            };
+            return match self.assets_by_name.get(&name) {
+                Some(known) if known.contains(&candidate) => Some(candidate),
+                Some(_) if qualified => Some(candidate),
+                Some(known) => {
+                    let same_dir = file_path.parent();
+                    known
+                        .iter()
+                        .filter(|p| same_dir.is_some() && p.parent() == same_dir)
+                        .min_by_key(|p| p.as_os_str().len())
+                        .or_else(|| known.iter().min_by_key(|p| p.as_os_str().len()))
+                        .cloned()
+                }
+                None => Some(candidate),
+            };
+        }
+
         let Some(stem) = candidate
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
         else {
             return Some(candidate);
         };
-        let (path_part, _) = target.trim().split_once('#').unwrap_or((target.trim(), ""));
-        let qualified = path_part.contains('/') || path_part.starts_with('.');
         match self.names.get(&stem) {
             // Exact path is a known file — use it directly.
             Some(known) if known.contains(&candidate) => Some(candidate),
@@ -304,11 +418,26 @@ impl FileIndex {
         out
     }
 
-    /// Register `path` by name; whether it was not known before.
+    /// Register `path` by stem (Markdown files only); whether it was not known before.
     fn add_name(&mut self, path: &Path) -> bool {
+        if !crate::vault::is_markdown_path(path) {
+            return false;
+        }
         stem_lower(path).is_some_and(|stem| {
             self.names
                 .entry(stem)
+                .or_default()
+                .insert(path.to_path_buf())
+        })
+    }
+
+    fn add_asset_name(&mut self, path: &Path) -> bool {
+        if crate::vault::is_markdown_path(path) {
+            return false;
+        }
+        file_name_lower(path).is_some_and(|name| {
+            self.assets_by_name
+                .entry(name)
                 .or_default()
                 .insert(path.to_path_buf())
         })
@@ -456,6 +585,12 @@ fn resolve_md_sketch_target(raw: &str, vault_root: &Path, file_path: &Path) -> O
 /// for bare-link resolution.
 fn stem_lower(path: &Path) -> Option<String> {
     path.file_stem().map(|s| s.to_string_lossy().to_lowercase())
+}
+
+/// Lowercased full filename (including extension), used for non-Markdown asset
+/// lookup (`Paper.pdf`, `Diagram.ink.svg`).
+fn file_name_lower(path: &Path) -> Option<String> {
+    path.file_name().map(|s| s.to_string_lossy().to_lowercase())
 }
 
 #[cfg(test)]
@@ -854,6 +989,54 @@ mod tests {
         assert_eq!(
             legacy_edges,
             &vec![(root.join("Evidence.md"), GraphEdgeKind::WikiLink)]
+        );
+    }
+
+    #[test]
+    fn bare_assets_resolve_collision_safely_without_hijacking_markdown_stems() {
+        let root = PathBuf::from("/vault");
+        let index_md = root.join("Index.md");
+        let note_attention = root.join("notes/Attention.md");
+        let pdf_attention = root.join("papers/Attention.pdf");
+        let sketch_a = root.join("notes/Diagram.ink.svg");
+        let sketch_b = root.join("sketches/deep/Diagram.ink.svg");
+
+        let mut index = FileIndex::new(root.clone());
+        index.rebuild_from_links_with_assets(
+            vec![
+                (
+                    index_md.clone(),
+                    raw_targets("See [[Attention]], [[Attention.pdf]], and [[Diagram.ink.svg]]."),
+                ),
+                (
+                    note_attention.clone(),
+                    raw_targets("Local [[Diagram.ink.svg]] and [[Attention.pdf]]."),
+                ),
+            ],
+            vec![pdf_attention.clone(), sketch_a.clone(), sketch_b.clone()],
+        );
+
+        let from_index = index.get_outgoing_links(&index_md);
+        assert!(
+            from_index.contains(&note_attention),
+            "[[Attention]] must resolve to notes/Attention.md: {from_index:?}"
+        );
+        assert!(
+            from_index.contains(&pdf_attention),
+            "[[Attention.pdf]] must resolve to papers/Attention.pdf: {from_index:?}"
+        );
+        assert!(
+            from_index.contains(&sketch_a),
+            "[[Diagram.ink.svg]] should pick shortest path: {from_index:?}"
+        );
+
+        // Same-folder asset wins over a shorter path in another folder.
+        let sub_note = root.join("sketches/deep/Sub.md");
+        index.update_file(&sub_note, "See [[Diagram.ink.svg]].");
+        let from_sub = index.get_outgoing_links(&sub_note);
+        assert!(
+            from_sub.contains(&sketch_b),
+            "same-folder asset must win: {from_sub:?}"
         );
     }
 }

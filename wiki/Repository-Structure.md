@@ -41,7 +41,9 @@ md-editor/
 | `src/state/tracker_sidecar.rs` | Portable Study Tracker sessions: `<vault>/.md-editor/study-sessions.jsonl`, written on save/delete and three-way merged with SQLite on vault open/index. |
 | `src/state/pdf_store.rs` | PDF sidecar persistence on `AppState`: document scoping (vault-scoped identity), annotations, references, text cache. |
 | `src/config.rs` | `get_sys_config` / `set_sys_config` over `settings`, and `read_startup_value` for use before `AppState` exists. |
-| `src/citations.rs` | BibTeX `.bib` parser paired with vault `.pdf`s (plus standalone PDF heuristics) for `@` inline citations. |
+| `src/citations.rs`, `citations/pdf_meta.rs` | BibTeX `.bib` parser paired with vault `.pdf`s plus pure-Rust embedded PDF metadata (`/Title`, `/Author`, year, DOI/arXiv) for `@` inline citations. |
+| `src/tags.rs` | Unified hierarchical `#tags` parser (inline + YAML frontmatter `tags:`), strict lexical validator, and vault-wide tag aggregation. |
+| `src/history.rs` | Semantic note checkpoints (`note_snapshots`, `user_version = 6`, deduplicated by `content_hash`, exponential retention pruning) merged with read-only `git log --follow` commits. |
 | `src/daily.rs` | Daily Desk note synthesis (`daily/YYYY-MM-DD.md`): unchecked task rollover from prior daily notes and Spaced Synthesis Brief from `[!question]` / `[!claim]` callouts, plus the last study day's sessions. |
 | `src/math_eval.rs` | Pure-Rust recursive-descent mathematical expression evaluator (supporting LaTeX `\frac`, `\sqrt`, trig/log/constants). |
 | `src/vault.rs` | The vault API: indexing for a generation, open/save/create/delete, `read_vault_image`. |
@@ -55,7 +57,7 @@ md-editor/
 | `src/file_index/code_spans.rs` | Byte ranges of fenced code and inline code spans, where `[[...]]` is not a link. |
 | `src/pdf.rs` | PDF data types, `compute_provisional_id`, render-scale buckets, `bind_pdfium`. |
 | `src/pdf/renderer.rs` | `PdfRenderer`, the handle the app talks to. |
-| `src/pdf/worker.rs` | The PDFium worker thread: 3-document LRU cache, priority and standard queues, one handler per command (render, text, links, search, previews). |
+| `src/pdf/worker.rs`, `worker/page_cache.rs` | The PDFium worker thread: 3-document LRU cache, priority and standard queues, one handler per command (render, text, links, search, previews); `page_cache.rs` holds LRU/stamp helpers and per-page text search. |
 | `src/pdf/toc.rs` | Page-text extraction and outline recovery: embedded bookmarks, printed contents pages, dot leaders. Tests in `toc/tests.rs`. |
 | `src/pdf/attachments.rs` | Files embedded in a PDF (`EmbeddedFiles`): `PdfAttachmentInfo`, listing them and reading one back by index and name. |
 | `src/pdf/toc_synth.rs` | The typographic fallback: synthesizing an outline from heading-like lines. |
@@ -114,7 +116,7 @@ md-editor/
 
 | Path | Responsibility |
 | :--- | :--- |
-| `editor_state.rs` | `EditorPane`: buffer, highlighted lines, image and math caches, autosave timing, caret reveal, retained buffers. |
+| `editor_state.rs`, `editor_state/resources.rs` | `EditorPane`: buffer, highlighted lines, autosave timing, caret reveal, retained buffers; `resources.rs` owns async image, PDF crop, and LaTeX math loading and cache invalidation. |
 | `vault_state.rs` | Vault root, entries, sidebar selection and expansion, backlinks. |
 | `ui_state.rs` | Modals, palette, toast queue, context menus, the split divider, panel widths, focus region, settings page, window size and scale. |
 | `search_state.rs` | Query, flags, results, memoized in-document matches. |
@@ -122,14 +124,14 @@ md-editor/
 | `study_context.rs` | What a running study session worked on (time per document, pages, words, highlights), summarized into its notes. |
 | `pdf_pane.rs` | PDF viewport, page caches, annotations, selection, render generation. |
 | `graph_state.rs`, `graph_state/` | `GraphState`, with the force simulation in `physics`, initial placement in `layout`, filtering plus read-only queries (stats, backlinks, related, hubs, epistemic edge lookup, node cycling) in `queries`, and named per-vault layouts in `pinboards`. |
-| `ink/` | `InkState` and the handwriting engine (`raster.rs` draws a page as a picture for a note, `svg.rs` writes/reads dual-mode `.ink.svg`); see [Handwritten Notes](Handwritten-Notes.md). |
+| `ink/` | `InkState` and the handwriting engine (`raster.rs` draws a page as a picture for a note, `svg.rs` writes/reads dual-mode `.ink.svg` v2 with `PaperTone`, `backdrop.rs` embeds movable/scalable image & PDF-crop backdrops, `snap.rs` recognizes hold-to-snap geometry); see [Handwritten Notes](Handwritten-Notes.md). |
 
 ### The Markdown editor (`src/editor/`)
 
 | Path | Responsibility |
 | :--- | :--- |
 | `buffer/` | `DocBuffer` over `ropey::Rope`. `mod.rs`: state, command router, revision-based dirty tracking, line-ending preservation; `edit` (insert/delete/replace), `format` (inline wrappers, auto-pairing), `lists` (continuation, checkboxes), `movement` (grapheme-aware caret and selection), `undo` (transactions with inverse ops, run coalescing), `words` (word motion and deletion, word/line selection, block indent and outdent). |
-| `highlight.rs`, `highlight/` | `Highlighted`: incremental Markdown → `StyledLine`s (block state machine here, `inline` spans, `code` via syntect). `reference.rs` is the old highlighter kept as a test oracle; `callout` maps `> [!type]` to a colour family. |
+| `highlight.rs`, `highlight/` | `Highlighted`: incremental Markdown → `StyledLine`s (block state machine here, `inline` spans, `tags` for `#tag` pills, `code` via syntect, `decorate` for block ids/math merging/captions). `reference.rs` is the old highlighter kept as a test oracle; `callout` maps `> [!type]` to a colour family. |
 | `layout_tree.rs` | `HeightTree`, a Fenwick tree over line heights. |
 | `layout_cache.rs` | `LineHeightCache` keys so lines are remeasured only when needed. |
 | `renderer/mod.rs` | The `Editor` widget, `State`, `LayoutKey`, `MathRender`; `Widget` methods delegate to the modules below. |
@@ -152,9 +154,9 @@ md-editor/
 | :--- | :--- |
 | `views/sidebar.rs`, `rail.rs`, `breadcrumbs.rs`, `welcome.rs`, `toast.rs`, `settings.rs` | Shell chrome (file tree, activity rail, status-bar breadcrumbs) and the Settings page (`Ctrl+,`). |
 | `views/viewer_toolbar.rs` | The shared viewer toolbar for PDFs and images: outline, page field, zoom field, fit, find. |
-| `views/modals.rs`, `link_note_picker.rs`, `command_palette.rs` | Dialogs and the `Ctrl+P` palette (registry and fuzzy ranking via `fuzzy.rs`). |
+| `views/modals.rs`, `history.rs`, `link_note_picker.rs`, `command_palette.rs` | Dialogs, the scrubbable Note History & Git modal, and the `Ctrl+P` palette (registry and fuzzy ranking via `fuzzy.rs`). |
 | `views/search.rs`, `toc.rs`, `backlinks.rs` | Side panels. |
-| `views/pdf_viewer.rs`, `views/pdf_ink.rs`, `interactive_pdf.rs` | The PDF pane, per-page margin ink toolbar/canvas overlay, and the per-page widget. See [PDF Viewer Internals](PDF-Viewer-Internals.md). |
+| `views/pdf_viewer.rs`, `views/pdf_selection_popover.rs`, `views/pdf_ink.rs`, `interactive_pdf.rs` | The PDF pane, floating text-selection popover & skeleton page shimmer, per-page margin ink toolbar/canvas overlay, and the per-page widget. See [PDF Viewer Internals](PDF-Viewer-Internals.md). |
 | `views/graph.rs`, `graph/`, `gpu_graph.rs` (+`gpu_graph/pipeline.rs`) | The knowledge graph: toolbar, inspector, label overlay, and the GPU layer (`gpu_graph.rs` handles pointer interaction; `pipeline.rs` holds the wgpu instance layouts and render pipeline). |
 | `views/ink.rs` | The handwriting window's toolbar and palette. |
 | `views/tracker.rs`, `tracker/` | The study tracker: dashboard in `tracker.rs`, the other tabs in `tracker/sections.rs`, the JSON config model in `tracker/config.rs`. |

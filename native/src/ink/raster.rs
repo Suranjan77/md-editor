@@ -12,9 +12,16 @@ const DENSITY: f32 = 2.0;
 const MAX_SIDE_PX: f32 = 4096.0;
 
 /// Render `doc` cropped to its ink plus a margin, on a transparent ground (a
-/// note shows it on its own background, as the ink window does). The layout
-/// size is the ink's size in logical pixels. `None` for a page with no ink.
+/// note shows it on its own background, as the ink window does). Neutral
+/// strokes remap to the active theme's `doc_text` so dark-drawn sketches stay
+/// legible in Light Theme. The layout size is the ink's size in logical pixels.
+/// `None` for a page with no ink.
 pub fn render(doc: &InkDocument) -> Option<Decoded> {
+    render_with_neutral(doc, doc.paper_tone.neutral_ink_color())
+}
+
+/// Like [`render`], but remaps neutral strokes to an explicit `neutral` colour.
+pub fn render_with_neutral(doc: &InkDocument, neutral: iced::Color) -> Option<Decoded> {
     let outlines: Vec<(Vec<Vec2>, [f32; 4], StrokeKind)> = doc
         .strokes()
         .iter()
@@ -23,7 +30,12 @@ pub fn render(doc: &InkDocument) -> Option<Decoded> {
                 size: s.size,
                 ..super::options_for(s.kind, StrokeOptions::default())
             };
-            (stroke::outline(&s.ink_points(), &options), s.color, s.kind)
+            let color = if super::is_neutral_color(s.color) {
+                [neutral.r, neutral.g, neutral.b, s.color[3]]
+            } else {
+                s.color
+            };
+            (stroke::outline(&s.ink_points(), &options), color, s.kind)
         })
         .filter(|(outline, ..)| outline.len() >= 3)
         .collect();

@@ -18,9 +18,9 @@ fn layout_revision_names_the_lines_and_resources_laid_out() {
     );
 
     let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
-    pane.math_cache.insert(
-        "x".into(),
-        crate::editor::renderer::MathRender::uniform(handle.clone(), handle.clone(), 10.0, 10.0),
+    std::sync::Arc::make_mut(&mut pane.math_cache).insert(
+        ("x".into(), false),
+        crate::editor::renderer::MathRender::new(handle.clone(), 10.0, 10.0),
     );
     let with_math = pane.layout_revision();
     assert_ne!(with_math, initial, "an equation arrived");
@@ -120,7 +120,7 @@ mod math_blocks {
 
         assert_eq!(tex, "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}");
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
                 .expect("align block should render");
         assert!(width > 0.0);
         assert!(height > 24.0, "both align rows should have visible height");
@@ -135,7 +135,7 @@ mod math_blocks {
 
         assert_eq!(tex, "\\begin {align}\na &= b \\nonumber\n\\end {align}");
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
                 .expect("align with nonumber should render");
         assert!(width > 0.0);
         assert!(height > 0.0);
@@ -158,7 +158,7 @@ After";
 
         assert_eq!(tex.lines().count(), 6);
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
                 .expect("the linalg align block should render");
         assert!(width > 0.0);
         assert!(height > 80.0, "all four align rows should be visible");
@@ -181,17 +181,25 @@ fn image_link_paths_unwrap_angle_brackets_and_decode() {
 /// fractions), `$$…$$` in display style.
 #[test]
 fn inline_math_uses_text_style_and_block_math_display_style() {
-    let render = render_latex_task(
+    let inline = render_latex_task(
         r"\sum_{i=1}^n \frac{a}{b}",
+        false,
         1.0,
         crate::design::tokens().doc_math,
     )
-    .expect("renders");
-    let block_unscaled = render.block_height / crate::editor::renderer::MATH_BLOCK_SCALE;
+    .expect("inline renders");
+    let block = render_latex_task(
+        r"\sum_{i=1}^n \frac{a}{b}",
+        true,
+        1.0,
+        crate::design::tokens().doc_math,
+    )
+    .expect("block renders");
+    let block_unscaled = block.height / crate::editor::renderer::MATH_BLOCK_SCALE;
     assert!(
-        render.height < block_unscaled * 0.8,
+        inline.height < block_unscaled * 0.8,
         "inline {} vs display {block_unscaled}",
-        render.height
+        inline.height
     );
 }
 
@@ -209,19 +217,47 @@ fn math_renders_once_per_tex_and_failures_are_not_retried() {
     assert_eq!(pane.pending_math.len(), 2, "nothing respawned");
 
     let ink = crate::design::tokens().doc_math;
-    let _ = pane.update(Message::Editor(EditorMessage::MathRendered(
+    let _ = pane.update(EditorMessage::MathRendered(
         "\\bad{".into(),
+        false,
         1.0,
         ink,
         Err("parse".into()),
-    )));
-    assert!(pane.failed_math.contains("\\bad{"));
+    ));
+    assert!(pane.failed_math.contains(&("\\bad{".into(), false)));
     assert_eq!(pane.pending_math.len(), 1);
     let _ = pane.load_math(1.0);
-    assert!(!pane.pending_math.contains("\\bad{"), "failure retried");
+    assert!(
+        !pane.pending_math.contains(&("\\bad{".into(), false)),
+        "failure retried"
+    );
 
     pane.forget_math();
     assert!(pane.pending_math.is_empty() && pane.failed_math.is_empty());
+}
+
+#[test]
+fn png_dimensions_reads_ihdr_without_decoding_and_rejects_bad_headers() {
+    let mut header = Vec::new();
+    header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    header.extend_from_slice(&13u32.to_be_bytes());
+    header.extend_from_slice(b"IHDR");
+    header.extend_from_slice(&320u32.to_be_bytes());
+    header.extend_from_slice(&48u32.to_be_bytes());
+    assert_eq!(super::resources::png_dimensions(&header), Ok((320, 48)));
+    assert!(super::resources::png_dimensions(&header[..23]).is_err());
+    assert!(super::resources::png_dimensions(b"not a png at all 1234567890").is_err());
+}
+
+#[test]
+fn math_cache_keys_inline_and_block_separately() {
+    let mut pane = EditorPane::new();
+    pane.buffer.insert_at_cursor("$x^2$\n\n$$\nx^2\n$$\n");
+    pane.refresh_highlighting();
+    let _ = pane.load_math(1.0);
+    assert!(pane.pending_math.contains(&("x^2".into(), false)));
+    assert!(pane.pending_math.contains(&("x^2".into(), true)));
+    assert_eq!(pane.pending_math.len(), 2);
 }
 
 #[test]

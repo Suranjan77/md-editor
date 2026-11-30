@@ -186,7 +186,7 @@ impl AppState {
 
 /// Current on-disk schema version. Bump this and add a corresponding arm in
 /// [`apply_migrations`] whenever the schema changes.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -319,6 +319,23 @@ fn apply_migrations(db: &Connection) -> rusqlite::Result<()> {
     // v5: stable uid + updated_at on tracker_sessions and portable sidecar sync state.
     if version < 5 {
         migrate_tracker_v5(db)?;
+    }
+
+    // v6: checkpointed local note history (`note_snapshots`).
+    if version < 6 {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS note_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                vault_scope TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS note_snapshots_scope_path_time
+                ON note_snapshots(vault_scope, rel_path, created_at DESC);",
+        )?;
     }
 
     if version < SCHEMA_VERSION {
@@ -555,12 +572,24 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = data_dir_override() {
         return dir;
     }
-    xdg_dir(
-        std::env::var_os("XDG_DATA_HOME"),
-        std::env::var_os("HOME"),
-        ".local/share",
-    )
-    .map_or_else(|| PathBuf::from("."), |base| base.join(APP_DIR_NAME))
+    #[cfg(windows)]
+    {
+        windows_app_dir(std::env::var_os("LOCALAPPDATA")).unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dir(std::env::var_os("HOME"), "Library/Application Support")
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        xdg_dir(
+            std::env::var_os("XDG_DATA_HOME"),
+            std::env::var_os("HOME"),
+            ".local/share",
+        )
+        .map_or_else(|| PathBuf::from("."), |base| base.join(APP_DIR_NAME))
+    }
 }
 
 /// Directory holding `md-editor.log`.
@@ -568,12 +597,24 @@ pub fn log_dir() -> PathBuf {
     if let Some(dir) = data_dir_override() {
         return dir;
     }
-    xdg_dir(
-        std::env::var_os("XDG_STATE_HOME"),
-        std::env::var_os("HOME"),
-        ".local/state",
-    )
-    .map_or_else(data_dir, |base| base.join(APP_DIR_NAME))
+    #[cfg(windows)]
+    {
+        windows_app_dir(std::env::var_os("LOCALAPPDATA"))
+            .map_or_else(data_dir, |base| base.join("logs"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dir(std::env::var_os("HOME"), "Library/Logs").unwrap_or_else(data_dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        xdg_dir(
+            std::env::var_os("XDG_STATE_HOME"),
+            std::env::var_os("HOME"),
+            ".local/state",
+        )
+        .map_or_else(data_dir, |base| base.join(APP_DIR_NAME))
+    }
 }
 
 /// Directory for files that can be thrown away (a PDF attachment opened in
@@ -582,16 +623,45 @@ pub fn cache_dir() -> PathBuf {
     if let Some(dir) = data_dir_override() {
         return dir.join("cache");
     }
-    xdg_dir(
-        std::env::var_os("XDG_CACHE_HOME"),
-        std::env::var_os("HOME"),
-        ".cache",
-    )
-    .map_or_else(|| data_dir().join("cache"), |base| base.join(APP_DIR_NAME))
+    #[cfg(windows)]
+    {
+        windows_app_dir(std::env::var_os("LOCALAPPDATA"))
+            .map_or_else(|| data_dir().join("cache"), |base| base.join("cache"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dir(std::env::var_os("HOME"), "Library/Caches")
+            .unwrap_or_else(|| data_dir().join("cache"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        xdg_dir(
+            std::env::var_os("XDG_CACHE_HOME"),
+            std::env::var_os("HOME"),
+            ".cache",
+        )
+        .map_or_else(|| data_dir().join("cache"), |base| base.join(APP_DIR_NAME))
+    }
 }
 
 const APP_DIR_NAME: &str = "md-editor";
 
+#[cfg(any(windows, test))]
+fn windows_app_dir(local_appdata: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    local_appdata
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .map(|base| base.join(APP_DIR_NAME))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_dir(home: Option<std::ffi::OsString>, library_rel: &str) -> Option<PathBuf> {
+    home.map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|home| home.join(library_rel).join(APP_DIR_NAME))
+}
+
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn xdg_dir(
     var: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
