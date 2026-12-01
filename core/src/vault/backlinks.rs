@@ -13,13 +13,38 @@ const SEARCH_LIMIT: usize = 100;
 /// `line` is the 1-based line of the first match in a note, the 1-based page
 /// of a PDF quick note, and 0 for PDF text (the page is found by PDF search).
 pub fn search_vault(state: &AppState, query: &str) -> VaultResult<crate::types::SearchResults> {
+    // A lone `#tag` / `tag:x` query is answered from the tag index; tags mixed
+    // with words are filtered below.
     if let Some(tag_results) = super::tags::search_vault_by_tag(state, query)? {
         return Ok(tag_results);
     }
-    let terms: Vec<&str> = query.split_whitespace().collect();
-    if terms.is_empty() {
+    let raw_terms: Vec<&str> = query.split_whitespace().collect();
+    if raw_terms.is_empty() {
         return Ok(crate::types::SearchResults::default());
     }
+    let mut tag_filters: Vec<String> = Vec::new();
+    let mut terms: Vec<&str> = Vec::new();
+    for term in raw_terms {
+        if let Some(tag) = term
+            .strip_prefix('#')
+            .or_else(|| term.strip_prefix("tag:"))
+            .map(|t| t.trim_start_matches('#'))
+            .filter(|t| crate::tags::is_valid_tag(t))
+        {
+            tag_filters.push(tag.to_ascii_lowercase());
+        } else {
+            terms.push(term);
+        }
+    }
+
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+
+    // Pure `#tag` / `tag:...` query: filter Markdown notes hierarchically across
+    // both inline tags and YAML frontmatter `tags:`.
+    if terms.is_empty() && !tag_filters.is_empty() {
+        return search_vault_by_tags(&db, &tag_filters);
+    }
+
     let fts_query = terms
         .iter()
         .enumerate()
@@ -36,7 +61,6 @@ pub fn search_vault(state: &AppState, query: &str) -> VaultResult<crate::types::
     let scope = state.pdf_scope_prefix()?;
     let lowered: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
 
-    let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
         .prepare(
             "SELECT path, snippet(file_search, 1, '<b>', '</b>', '...', 15), content
@@ -49,17 +73,9 @@ pub fn search_vault(state: &AppState, query: &str) -> VaultResult<crate::types::
             rusqlite::params![&fts_query, (SEARCH_LIMIT + 1) as i64],
             |row| {
                 let path: String = row.get(0)?;
+                let context: String = row.get(1)?;
                 let content: String = row.get(2)?;
-                let line = if is_markdown_path(Path::new(&path)) {
-                    first_match_line(&content, &lowered)
-                } else {
-                    0
-                };
-                Ok(SearchResult {
-                    path,
-                    line,
-                    context: row.get(1)?,
-                })
+                Ok((path, context, content))
             },
         )
         .map_err(|e| e.to_string())?;
@@ -67,13 +83,90 @@ pub fn search_vault(state: &AppState, query: &str) -> VaultResult<crate::types::
     let mut results = Vec::new();
     for row in rows {
         match row {
-            Ok(r) => results.push(r),
+            Ok((path, context, content)) => {
+                if !tag_filters.is_empty() {
+                    if !is_markdown_path(Path::new(&path)) {
+                        continue;
+                    }
+                    let note_tags = crate::tags::extract_tags(&content);
+                    if !tag_filters.iter().all(|f| {
+                        note_tags
+                            .iter()
+                            .any(|t| crate::tags::tag_matches_filter(t, f))
+                    }) {
+                        continue;
+                    }
+                }
+                let line = if is_markdown_path(Path::new(&path)) {
+                    first_match_line(&content, &lowered)
+                } else {
+                    0
+                };
+                results.push(SearchResult {
+                    path,
+                    line,
+                    context,
+                });
+            }
             Err(e) => log::warn!("Skipping malformed file_search row: {e}"),
         }
     }
     drop(stmt);
-    if let Some(scope) = scope {
+    if tag_filters.is_empty()
+        && let Some(scope) = scope
+    {
         results.extend(search_pdf_notes(&db, &scope, &lowered)?);
+    }
+    let truncated = results.len() > SEARCH_LIMIT;
+    results.truncate(SEARCH_LIMIT);
+    Ok(crate::types::SearchResults {
+        items: results,
+        truncated,
+    })
+}
+
+/// Pure tag search across Markdown notes in `file_search`.
+fn search_vault_by_tags(
+    db: &rusqlite::Connection,
+    tag_filters: &[String],
+) -> VaultResult<crate::types::SearchResults> {
+    let mut stmt = db
+        .prepare(
+            "SELECT path, content FROM file_search
+             WHERE lower(path) LIKE '%.md' OR lower(path) LIKE '%.markdown'
+             ORDER BY path ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut results = Vec::new();
+    for (path, content) in rows.flatten() {
+        let note_tags = crate::tags::extract_tags(&content);
+        if tag_filters.iter().all(|f| {
+            note_tags
+                .iter()
+                .any(|t| crate::tags::tag_matches_filter(t, f))
+        }) {
+            let first_tag = format!("#{}", tag_filters[0]);
+            let line = first_match_line(&content, std::slice::from_ref(&first_tag));
+            let context = note_tags
+                .iter()
+                .take(6)
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            results.push(SearchResult {
+                path,
+                line,
+                context,
+            });
+            if results.len() > SEARCH_LIMIT {
+                break;
+            }
+        }
     }
     let truncated = results.len() > SEARCH_LIMIT;
     results.truncate(SEARCH_LIMIT);

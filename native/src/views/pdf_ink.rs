@@ -10,7 +10,7 @@ use crate::design::tokens;
 use crate::ink::stroke::{self, InkPoint, StrokeOptions};
 use crate::messages::{Message, PdfMessage};
 use crate::pdf_pane::PdfInkTool;
-use crate::ui::{Icon, IconButton, TooltipPosition, with_tooltip};
+use crate::ui::{Icon, IconButton, with_tooltip};
 use crate::views::pdf_viewer::annotation_hue;
 
 #[cfg(test)]
@@ -114,7 +114,7 @@ fn color_dot<'a>(
         btn,
         &format!("Ink {}", hue.label().to_lowercase()),
         None,
-        TooltipPosition::Bottom,
+        crate::views::pdf_viewer::PDF_TOOLBAR_TIP,
     )
 }
 
@@ -133,6 +133,7 @@ pub fn toolbar_controls<'a>(
     };
     let mut items: Vec<Element<'a, Message, Theme, Renderer>> = vec![
         IconButton::new(Icon::Pen, "Margin ink pen")
+            .tooltip_position(crate::views::pdf_viewer::PDF_TOOLBAR_TIP)
             .size(ControlSize::Sm)
             .selected(ink_tool == Some(PdfInkTool::Pen))
             .on_press(Message::Pdf(PdfMessage::InkToolToggled(toggle_to(
@@ -140,6 +141,7 @@ pub fn toolbar_controls<'a>(
             ))))
             .build(),
         IconButton::new(Icon::Eraser, "Erase margin ink")
+            .tooltip_position(crate::views::pdf_viewer::PDF_TOOLBAR_TIP)
             .size(ControlSize::Sm)
             .selected(ink_tool == Some(PdfInkTool::Eraser))
             .on_press(Message::Pdf(PdfMessage::InkToolToggled(toggle_to(
@@ -163,6 +165,7 @@ pub fn toolbar_controls<'a>(
     if has_ink || ink_tool.is_some() {
         items.push(
             IconButton::new(Icon::Undo, "Undo margin ink")
+                .tooltip_position(crate::views::pdf_viewer::PDF_TOOLBAR_TIP)
                 .size(ControlSize::Sm)
                 .on_press_maybe(has_ink.then_some(Message::Pdf(PdfMessage::UndoInkStroke)))
                 .build(),

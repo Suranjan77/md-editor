@@ -153,18 +153,20 @@ impl MdEditor {
         self.last_os_theme
     }
 
-    /// Apply `active` theme, flushing cached math bitmaps so equations re-render in the new ink colour.
+    /// Apply `active` theme, flushing cached math bitmaps and marking inline
+    /// sketches stale so equations and neutral ink re-render in the new theme.
     pub(super) fn apply_active_theme(&mut self, active: ActiveTheme) -> Task<Message> {
         let changed = crate::design::active_theme() != active;
         crate::design::set_active_theme(active);
         self.persist_design_settings();
         if changed {
-            // Span colours and math ink come from the theme: repaint the note
-            // in every pane, not just the focused one.
+            // Span colours, math ink, and neutral inline sketches come from
+            // the theme: repaint the note in every pane, not just the focused one.
             return self.for_each_pane(|app| {
                 app.editor.refresh_highlighting();
                 app.editor.forget_math();
-                app.editor.load_math(app.ui.scale_factor)
+                app.editor.invalidate_ink_images();
+                app.load_editor_resources()
             });
         }
         Task::none()

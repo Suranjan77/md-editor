@@ -212,6 +212,11 @@ impl canvas::Program<Message> for InkSurface<'_> {
         );
 
         let committed = self.cache.draw(renderer, bounds.size(), |frame| {
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                self.document.paper_tone.background_color(),
+            );
             self.with_camera(frame, |frame| {
                 draw_paper(frame, self.document.paper, visible, self.camera.zoom);
                 self.draw_strokes(frame, visible);
@@ -283,6 +288,9 @@ impl InkSurface<'_> {
                     // Tint the selection rather than outlining it: an
                     // outline around handwriting is unreadable.
                     SELECTION_HUE
+                } else if super::is_neutral_color(stroke.color) {
+                    let neutral = self.document.paper_tone.neutral_ink_color();
+                    Color::from_rgba(neutral.r, neutral.g, neutral.b, stroke.color[3])
                 } else {
                     Color::from_rgba(
                         stroke.color[0],

@@ -50,6 +50,11 @@ pub fn rename_entry(state: &AppState, old_path: &str, new_path: &str) -> VaultRe
         rekey_renamed_markdown(state, &abs_old, &abs_new, &old_rel, &new_rel)?;
         rewrite_persisted_rename_paths(state, &old_rel, &new_rel, false, false, true)?;
     }
+    if !is_md_file {
+        let mut index = state.file_index.lock().map_err(|e| e.to_string())?;
+        index.remove_asset(&abs_old);
+        index.register_asset(&abs_new);
+    }
     Ok(())
 }
 
@@ -313,6 +318,14 @@ fn rebuild_markdown_index_and_search(state: &AppState, root: &Path) -> VaultResu
 
     let mut rebuilt = FileIndex::new(root.to_path_buf());
     rebuilt.rebuild(&graph_files);
+    if let Ok(entries) = list_vault_entries(root) {
+        let assets = entries
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| root.join(e.path))
+            .filter(|p| !is_markdown_path(p));
+        rebuilt.set_assets(assets);
+    }
 
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;

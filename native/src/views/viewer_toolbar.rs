@@ -7,7 +7,9 @@ use crate::design::metrics::{ControlSize, SPACE_1};
 use crate::design::{TextRole, tokens};
 use crate::messages::{Message, Shortcut};
 use crate::shortcuts;
-use crate::ui::{Icon, IconButton, TextField, toolbar_frame, toolbar_separator};
+use crate::ui::{
+    Icon, IconButton, TextField, ToolbarDock, toolbar_frame_docked, toolbar_separator,
+};
 
 /// Width of the page and zoom fields: four tabular digits and a little air.
 const FIELD_WIDTH: f32 = 56.0;
@@ -50,6 +52,8 @@ pub struct ViewerToolbar<'a> {
     pub context: Vec<Element<'a, Message, Theme, Renderer>>,
     /// Label on the left when there is no outline button (an image's name).
     pub title: Option<String>,
+    /// Which edge of the pane the bar sits on.
+    pub dock: ToolbarDock,
 }
 
 fn caption(content: String) -> Element<'static, Message, Theme, Renderer> {
@@ -81,11 +85,13 @@ fn small_field<'a>(
 }
 
 pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer> {
+    let tip = bar.dock.tooltip_position();
     let mut items: Vec<Element<'a, Message, Theme, Renderer>> = Vec::new();
 
     if let Some((visible, toggle)) = bar.outline {
         items.push(
             IconButton::new(Icon::ListTree, "Outline")
+                .tooltip_position(tip)
                 .shortcut(shortcuts::chord(Shortcut::TableOfContents))
                 .selected(visible)
                 .on_press(toggle)
@@ -124,7 +130,7 @@ pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer>
             field,
             &format!("{} — type a number and press Enter", position.noun),
             None,
-            crate::ui::TooltipPosition::Bottom,
+            tip,
         ));
     }
 
@@ -135,6 +141,7 @@ pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer>
     if let Some(zoom) = bar.zoom {
         items.push(
             IconButton::new(Icon::Minus, "Zoom out")
+                .tooltip_position(tip)
                 .on_press(zoom.zoom_out)
                 .build(),
         );
@@ -150,12 +157,14 @@ pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer>
         }
         items.push(
             IconButton::new(Icon::Plus, "Zoom in")
+                .tooltip_position(tip)
                 .on_press(zoom.zoom_in)
                 .build(),
         );
         if let Some((active, fit)) = zoom.fit_width {
             items.push(
                 IconButton::new(Icon::FitWidth, "Fit width")
+                    .tooltip_position(tip)
                     .selected(active)
                     .on_press(fit)
                     .build(),
@@ -164,6 +173,7 @@ pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer>
         if let Some((active, fit)) = zoom.fit_page {
             items.push(
                 IconButton::new(Icon::FitPage, "Fit page")
+                    .tooltip_position(tip)
                     .selected(active)
                     .on_press(fit)
                     .build(),
@@ -175,11 +185,12 @@ pub fn view<'a>(bar: ViewerToolbar<'a>) -> Element<'a, Message, Theme, Renderer>
         items.push(toolbar_separator());
         items.push(
             IconButton::new(Icon::Search, "Find in document")
+                .tooltip_position(tip)
                 .shortcut(shortcuts::chord(Shortcut::Search))
                 .on_press(find)
                 .build(),
         );
     }
 
-    toolbar_frame(items, false)
+    toolbar_frame_docked(items, false, bar.dock)
 }

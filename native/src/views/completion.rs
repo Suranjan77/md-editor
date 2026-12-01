@@ -6,7 +6,7 @@ use iced::{Element, Length, Padding, Theme};
 use crate::autocomplete::{Completion, CompletionKind};
 use crate::design::metrics::{ControlSize, POPOVER_MAX_WIDTH, SPACE_1, SPACE_2};
 use crate::editor::renderer::CaretView;
-use crate::messages::{EditorMessage, Message};
+use crate::messages::EditorMessage;
 use crate::ui::{Icon, ListRowProps, list_row, popover};
 
 /// Width of the popup.
@@ -20,7 +20,7 @@ pub fn view<'a>(
     caret: &CaretView,
     inset: f32,
     area_width: f32,
-) -> Element<'a, Message, Theme, iced::Renderer> {
+) -> Element<'a, EditorMessage, Theme, iced::Renderer> {
     let row_height = ControlSize::Md.height() + SPACE_1;
     let height = completion.items.len() as f32 * row_height + 2.0 * SPACE_2;
     let below = caret.caret_bottom - caret.viewport_top + SPACE_1;
@@ -35,7 +35,7 @@ pub fn view<'a>(
     let icon = match completion.kind {
         CompletionKind::Wikilink => Icon::Link,
         CompletionKind::Citation => Icon::FileText,
-        CompletionKind::Tag => Icon::Search,
+        CompletionKind::Tag => Icon::TextLoose,
         CompletionKind::Slash => Icon::Plus,
     };
     let rows = completion.items.iter().enumerate().map(|(index, item)| {
@@ -43,7 +43,7 @@ pub fn view<'a>(
             item.label.as_str(),
             Some(icon),
             index == completion.selected,
-            Message::Editor(EditorMessage::CompletionPick(index)),
+            EditorMessage::CompletionPick(index),
         );
         props.subtitle = item.detail.as_deref().map(Into::into);
         list_row(props)

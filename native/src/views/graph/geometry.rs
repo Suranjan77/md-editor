@@ -174,7 +174,18 @@ pub(crate) fn zoom_about(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn fit_transform(points: &[Point], bounds: Rectangle) -> ViewTransform {
+    fit_transform_with_labels(points, &[], bounds)
+}
+
+/// Frame `points` in `bounds`, reserving horizontal screen space for estimated
+/// node label half-widths so edge node labels never clip against the canvas.
+pub(crate) fn fit_transform_with_labels(
+    points: &[Point],
+    label_half_widths: &[f32],
+    bounds: Rectangle,
+) -> ViewTransform {
     if points.is_empty() {
         return ViewTransform::default();
     }
@@ -186,10 +197,12 @@ pub(crate) fn fit_transform(points: &[Point], bounds: Rectangle) -> ViewTransfor
         min_y = min_y.min(point.y);
         max_y = max_y.max(point.y);
     }
+    let max_label_half = label_half_widths.iter().copied().fold(24.0f32, f32::max);
+    let pad_x = (max_label_half * 2.0 + 48.0).min(bounds.width * 0.45);
     let width = (max_x - min_x).max(80.0);
     let height = (max_y - min_y).max(80.0);
-    let zoom = ((bounds.width - 110.0).max(80.0) / width)
-        .min((bounds.height - 110.0).max(80.0) / height)
+    let zoom = ((bounds.width - pad_x).max(80.0) / width)
+        .min((bounds.height - 120.0).max(80.0) / height)
         .clamp(MIN_ZOOM, 1.65);
     let center = Point::new((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
     ViewTransform {

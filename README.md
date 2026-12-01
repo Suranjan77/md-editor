@@ -145,7 +145,8 @@ dot-folder, and any folders you exclude in Settings.
   [Keyboard Shortcuts](wiki/Keyboard-Shortcuts.md)
 - [Developer wiki](wiki/Home.md): architecture, data flows, testing, and where to change
   what
-- [Open items](docs/open-items.md): what is not finished yet
+- [Evolution plan](docs/plan.md) and [Open items](docs/open-items.md): active roadmap and
+  remaining unscheduled/hardware checks
 
 ## Install
 

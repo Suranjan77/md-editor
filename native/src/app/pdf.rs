@@ -65,7 +65,7 @@ impl MdEditor {
             | PdfMessage::RenderSkipped(..)
             | PdfMessage::ClosePdfLinkPreview
             | PdfMessage::PageTextLoaded(..)
-            | PdfMessage::SelectionCleared) => self.pdf.update(Message::Pdf(m)),
+            | PdfMessage::SelectionCleared) => self.pdf.update(m).map(Message::Pdf),
             // Links, search, document identity (pdf_nav.rs).
             PdfMessage::LeftClicked(page, x, y, modifiers) => {
                 self.on_pdf_left_clicked(page, x, y, modifiers)
@@ -109,6 +109,10 @@ impl MdEditor {
             PdfMessage::LinkNote(annotation_id, note_path) => {
                 self.on_pdf_link_note(annotation_id, note_path)
             }
+            PdfMessage::QuoteHighlightToCompanion(annotation_id) => {
+                self.on_pdf_quote_highlight_to_companion(annotation_id)
+            }
+            PdfMessage::QuoteSelectionToCompanion => self.on_pdf_quote_selection_to_companion(),
             // Non-destructive margin ink (pdf_ink.rs).
             PdfMessage::InkToolToggled(tool) => self.on_pdf_ink_tool_toggled(tool),
             PdfMessage::InkColorSelected(color) => self.on_pdf_ink_color_selected(color),

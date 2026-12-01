@@ -38,7 +38,10 @@ impl MdEditor {
         }
         .map(|tab| tab.path.clone());
 
-        self.workspace.other = Some(PaneDocs::new(self.workspace.current.other()));
+        let mut other = PaneDocs::new(self.workspace.current.other());
+        other.editor.math_cache = self.editor.math_cache.clone();
+        other.editor.math_scale_factor = self.editor.math_scale_factor;
+        self.workspace.other = Some(other);
         let task = match companion {
             Some(path) => self.move_to_pane(&path, self.workspace.focused.other(), false),
             None => Task::none(),
@@ -144,7 +147,10 @@ impl MdEditor {
     /// and follow it there.
     pub(super) fn move_tab_to_other_pane(&mut self, path: &str) -> Task<Message> {
         if !self.workspace.is_split() {
-            self.workspace.other = Some(PaneDocs::new(self.workspace.current.other()));
+            let mut other = PaneDocs::new(self.workspace.current.other());
+            other.editor.math_cache = self.editor.math_cache.clone();
+            other.editor.math_scale_factor = self.editor.math_scale_factor;
+            self.workspace.other = Some(other);
             self.persist_layout();
         }
         let target = self.workspace.focused.other();
@@ -155,23 +161,57 @@ impl MdEditor {
     }
 
     /// Open `path` in the pane beside the focused one, splitting if needed,
-    /// and focus it there. A file already open in a pane is focused instead.
+    /// and focus it there. Mutable notes live in one pane at a time; read-only
+    /// PDFs may open in both panes simultaneously at independent page/zoom
+    /// positions.
     pub(super) fn open_to_side(&mut self, path: &str) -> Task<Message> {
         if crate::ink::is_sketch_path(path) {
             return self.open_ink_page(path);
         }
         if !self.workspace.is_split() {
-            self.workspace.other = Some(PaneDocs::new(self.workspace.current.other()));
+            let mut other = PaneDocs::new(self.workspace.current.other());
+            other.editor.math_cache = self.editor.math_cache.clone();
+            other.editor.math_scale_factor = self.editor.math_scale_factor;
+            self.workspace.other = Some(other);
             self.persist_layout();
         }
         let target = self.workspace.focused.other();
+        let is_pdf = TabKind::from_path(path) == Some(TabKind::Pdf);
         match self.pane_holding(path) {
-            Some(pane) if pane != target => self.move_to_pane(path, target, true),
+            Some(pane) if pane != target && !is_pdf => self.move_to_pane(path, target, true),
             _ => {
                 let focus = self.focus_pane(target);
-                let open = self.open_here(path);
-                Task::batch(vec![focus, open])
+                let open = if is_pdf {
+                    self.open_pdf_in_current_pane(path)
+                } else {
+                    self.open_here(path)
+                };
+                Task::batch(vec![focus, open, self.refit_all_pdfs()])
             }
+        }
+    }
+
+    /// Open `path` as a PDF in whichever pane is currently swapped in,
+    /// allowing the same read-only PDF to be viewed in both panes at once.
+    fn open_pdf_in_current_pane(&mut self, path: &str) -> Task<Message> {
+        self.pdf.active_path = Some(path.to_string());
+        self.showing_pdf = true;
+        let saved = self.tabs.find_by_path(path).map(|t| t.view.clone());
+        self.open_pdf_restoring_view(path, saved)
+    }
+
+    /// Mirror the active PDF's annotations to the other pane when both panes
+    /// are viewing the same PDF, so highlights, quick notes, and margin ink
+    /// stay live across both viewports.
+    pub(super) fn sync_same_pdf_annotations(&mut self) {
+        let Some(path) = self.pdf.active_path.as_deref() else {
+            return;
+        };
+        let annotations = self.pdf.annotations.clone();
+        if let Some(other) = self.workspace.other.as_mut()
+            && other.pdf.active_path.as_deref() == Some(path)
+        {
+            other.pdf.annotations = annotations;
         }
     }
 
@@ -248,7 +288,10 @@ impl MdEditor {
             Some(pane) => pane,
             None if beside => {
                 if !self.workspace.is_split() {
-                    self.workspace.other = Some(PaneDocs::new(self.workspace.current.other()));
+                    let mut other = PaneDocs::new(self.workspace.current.other());
+                    other.editor.math_cache = self.editor.math_cache.clone();
+                    other.editor.math_scale_factor = self.editor.math_scale_factor;
+                    self.workspace.other = Some(other);
                     self.persist_layout();
                 }
                 self.workspace.focused.other()

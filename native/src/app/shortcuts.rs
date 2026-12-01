@@ -24,6 +24,8 @@ impl MdEditor {
                 } else if self.pdf.link_preview.is_some() {
                     self.pdf.link_preview = None;
                     self.pdf.link_preview_size = None;
+                } else if self.ui.note_history.is_some() {
+                    self.ui.note_history = None;
                 } else if self.ui.active_modal.is_some() {
                     self.ui.active_modal = None;
                     self.ui.modal_input.clear();
@@ -106,6 +108,7 @@ impl MdEditor {
             Shortcut::SaveDesk => Task::done(Message::Desks(DesksMessage::OpenSaveDialog)),
             Shortcut::SwitchDesk => Task::done(Message::Desks(DesksMessage::OpenDialog)),
             Shortcut::Settings => Task::done(Message::Settings(SettingsMessage::Toggle)),
+            Shortcut::NoteHistory => Task::done(Message::Shell(ShellMessage::OpenNoteHistory)),
             Shortcut::RenameEntry => {
                 if let Some(path) = self
                     .vault

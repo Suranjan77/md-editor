@@ -100,6 +100,7 @@ impl MdEditor {
             self.ui.active_modal = None;
             self.ui.modal_input.clear();
         }
+        self.sync_same_pdf_annotations();
         self.refresh_pdf_backlinks();
         self.invalidate_graph();
         Task::none()
@@ -122,6 +123,7 @@ impl MdEditor {
         if let Err(e) = self.state.save_pdf_annotation(&ann) {
             self.ui.toast = Some(format!("Failed to save note: {}", e));
         } else {
+            self.sync_same_pdf_annotations();
             self.refresh_pdf_backlinks();
         }
         Task::none()
@@ -177,6 +179,7 @@ impl MdEditor {
             a.linked_note_path = Some(note_path.clone());
             a.updated_at = ann.updated_at;
         }
+        self.sync_same_pdf_annotations();
         self.vault.entries = md_editor_core::vault::list_vault(&self.state).unwrap_or_default();
         self.ui.toast = Some(format!("Linked note: {}", note_path));
         self.invalidate_graph();
@@ -265,8 +268,99 @@ impl MdEditor {
             region,
             self.pdf.document_id.as_deref(),
         );
-        // The note beside the PDF wins; else this pane's own note (shown,
-        // or behind the PDF when there is only one pane).
+        self.insert_block_into_companion_note(
+            markdown,
+            format!("Inserted page {} crop into the note", page + 1),
+            format!(
+                "Copied a link to this part of page {}; paste it into a note",
+                page + 1
+            ),
+        )
+    }
+
+    /// `PdfMessage::QuoteHighlightToCompanion`: insert a blockquote + deep-link
+    /// for `annotation_id` directly at the open companion note's caret as a
+    /// single undoable edit (`Ctrl+Z`), or copy it to the clipboard if no note
+    /// is open.
+    pub(super) fn on_pdf_quote_highlight_to_companion(
+        &mut self,
+        annotation_id: String,
+    ) -> Task<Message> {
+        let Some(pdf_path) = self.pdf.active_path.clone() else {
+            return Task::none();
+        };
+        let Some(ann) = self
+            .pdf
+            .annotations
+            .values()
+            .flatten()
+            .find(|a| a.id == annotation_id)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let markdown = crate::pdf_notes::pdf_highlight_quote_markdown(&pdf_path, &ann);
+        self.insert_block_into_companion_note(
+            markdown,
+            format!("Quoted page {} highlight into the note", ann.page_index + 1),
+            format!(
+                "Copied page {} highlight quote; paste it into a note",
+                ann.page_index + 1
+            ),
+        )
+    }
+
+    /// `PdfMessage::QuoteSelectionToCompanion`: quote the active PDF text
+    /// selection directly into the open companion note (or clipboard fallback).
+    pub(super) fn on_pdf_quote_selection_to_companion(&mut self) -> Task<Message> {
+        let Some(pdf_path) = self.pdf.active_path.clone() else {
+            return Task::none();
+        };
+        let Some(selection) = self.pdf.selection.take() else {
+            return Task::none();
+        };
+        let Some(page_text) = self.pdf.page_text.get(&selection.page_index) else {
+            return Task::none();
+        };
+        let (start, end) = if selection.anchor_idx <= selection.focus_idx {
+            (selection.anchor_idx, selection.focus_idx)
+        } else {
+            (selection.focus_idx, selection.anchor_idx)
+        };
+        let quote = page_text.text_range(start, end).trim().to_string();
+        if quote.is_empty() {
+            return Task::none();
+        }
+        let page_num = selection.page_index + 1;
+        let escaped_quote = quote
+            .lines()
+            .map(|l| format!("> {}", l.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let label = std::path::Path::new(&pdf_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&pdf_path);
+        let markdown = format!(
+            "{escaped_quote}\n> — [{label}, p. {page_num}](pdf://{pdf_path}#page={page_num})"
+        );
+        self.insert_block_into_companion_note(
+            markdown,
+            format!("Quoted page {page_num} selection into the note"),
+            format!("Copied page {page_num} quote; paste it into a note"),
+        )
+    }
+
+    /// Insert `markdown` as one undoable block at the caret of the open
+    /// companion note (the other pane's note beside the PDF, or this pane's
+    /// note in single-pane mode). Falls back to the clipboard when no note is
+    /// open.
+    fn insert_block_into_companion_note(
+        &mut self,
+        markdown: String,
+        toast_inserted: String,
+        toast_copied: String,
+    ) -> Task<Message> {
         let other_note = self
             .parked()
             .is_some_and(|docs| docs.active_path.is_some() && !docs.showing_pdf)
@@ -276,23 +370,21 @@ impl MdEditor {
         .then_some(self.workspace.current);
         let note_pane = other_note.or(own_note);
         if let Some(pane) = note_pane {
-            self.ui.toast = Some(format!("Inserted page {} crop into the note", page + 1));
+            self.ui.toast = Some(toast_inserted);
             let here = pane == self.workspace.current;
             let task = self.with_pane(pane, |app| {
-                // Re-highlighting the new line starts rendering the crop.
+                // Re-highlighting the new line starts rendering any crop/math.
                 let task = app.run_editor_command(EditorCommand::InsertBlock(markdown));
-                // A pane without focus does not autosave: write it now.
+                // A pane without focus does not autosave: write it now while
+                // keeping the single-step undo entry intact.
                 if !here && let SaveOutcome::Failed(err) = app.save_active_document() {
-                    app.ui.toast = Some(format!("Inserted the crop, but saving failed: {err}"));
+                    app.ui.toast = Some(format!("Inserted into note, but saving failed: {err}"));
                 }
                 task
             });
             return super::workspace::route_to(pane, task);
         }
-        self.ui.toast = Some(format!(
-            "Copied a link to this part of page {}; paste it into a note",
-            page + 1
-        ));
+        self.ui.toast = Some(toast_copied);
         iced::clipboard::write(markdown)
     }
 
@@ -393,6 +485,7 @@ impl MdEditor {
                     .or_default()
                     .push(ann);
                 self.pdf.selection = None;
+                self.sync_same_pdf_annotations();
                 self.refresh_pdf_backlinks();
                 self.invalidate_graph();
             }

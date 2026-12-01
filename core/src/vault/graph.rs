@@ -42,8 +42,17 @@ pub fn get_graph_snapshot(state: &AppState) -> VaultResult<GraphSnapshot> {
         &mut edge_weights,
     );
 
-    let (nodes, edges) =
-        assemble_graph_snapshot(&markdown_paths, &pdf_paths, &sketch_paths, edge_weights);
+    let (note_tags, claim_notes, highlighted_pdfs) =
+        query_node_metadata(state, &inputs.root, &inputs.pdf_scope_prefix)?;
+    let (nodes, edges) = assemble_graph_snapshot(
+        &markdown_paths,
+        &pdf_paths,
+        &sketch_paths,
+        edge_weights,
+        &note_tags,
+        &claim_notes,
+        &highlighted_pdfs,
+    );
 
     let _publish = state.vault_publish_lock.lock().map_err(|e| e.to_string())?;
     let _mutation = state.vault_publish_mutation_lock()?;
@@ -162,11 +171,74 @@ fn collect_annotation_edges(
     }
 }
 
+type NodeMetadata = (
+    BTreeMap<String, Vec<String>>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+);
+
+fn query_node_metadata(
+    state: &AppState,
+    root: &Path,
+    pdf_scope_prefix: &str,
+) -> VaultResult<NodeMetadata> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let mut note_tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut claim_notes: BTreeSet<String> = BTreeSet::new();
+    {
+        let mut stmt = db
+            .prepare(
+                "SELECT path, content FROM file_search
+                 WHERE lower(path) LIKE '%.md' OR lower(path) LIKE '%.markdown'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for (path, content) in rows.flatten() {
+            let tags = crate::tags::extract_tags(&content);
+            if !tags.is_empty() {
+                note_tags.insert(path.clone(), tags);
+            }
+            if content.to_ascii_lowercase().contains("[!claim]") {
+                claim_notes.insert(path);
+            }
+        }
+    }
+
+    let mut highlighted_pdfs: BTreeSet<String> = BTreeSet::new();
+    {
+        let mut stmt = db
+            .prepare(
+                "SELECT DISTINCT d.vault_relative_path
+                 FROM pdf_annotations a
+                 JOIN pdf_documents d ON a.document_id = d.document_id
+                 WHERE substr(d.document_id, 1, length(?1)) = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([pdf_scope_prefix], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for raw_path in rows.flatten() {
+            if let Some(norm) = normalize_stored_graph_path(root, &raw_path) {
+                highlighted_pdfs.insert(norm);
+            }
+        }
+    }
+
+    Ok((note_tags, claim_notes, highlighted_pdfs))
+}
+
 fn assemble_graph_snapshot(
     markdown_paths: &BTreeSet<String>,
     pdf_paths: &BTreeSet<String>,
     sketch_paths: &BTreeSet<String>,
     edge_weights: BTreeMap<(String, String, GraphEdgeKind), usize>,
+    note_tags: &BTreeMap<String, Vec<String>>,
+    claim_notes: &BTreeSet<String>,
+    highlighted_pdfs: &BTreeSet<String>,
 ) -> (Vec<GraphNode>, Vec<GraphEdge>) {
     let mut node_kinds: BTreeMap<String, GraphNodeKind> = BTreeMap::new();
     for path in markdown_paths {
@@ -211,6 +283,9 @@ fn assemble_graph_snapshot(
             exists: kind != GraphNodeKind::Missing,
             incoming: incoming.get(&path).copied().unwrap_or_default(),
             outgoing: outgoing.get(&path).copied().unwrap_or_default(),
+            tags: note_tags.get(&path).cloned().unwrap_or_default(),
+            has_claim: claim_notes.contains(&path),
+            has_pdf_highlights: highlighted_pdfs.contains(&path),
             path,
             kind,
         })

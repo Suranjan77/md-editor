@@ -276,6 +276,29 @@ fn linked_pdf_note_section(pdf_path: &str, ann: &md_editor_core::pdf::PdfAnnotat
     )
 }
 
+/// Markdown blockquote + deep-link for inserting a PDF highlight directly at
+/// the caret of an open companion note.
+pub fn pdf_highlight_quote_markdown(
+    pdf_path: &str,
+    ann: &md_editor_core::pdf::PdfAnnotation,
+) -> String {
+    let name = std::path::Path::new(pdf_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("PDF");
+    let mut out = format!(
+        "{}\n— [{name}, p. {}]({})",
+        markdown_quote(&ann.selected_text),
+        ann.page_index + 1,
+        pdf_annotation_link(pdf_path, ann)
+    );
+    if let Some(note) = ann.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str("\n\n");
+        out.push_str(note);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

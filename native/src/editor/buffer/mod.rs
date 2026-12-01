@@ -249,6 +249,8 @@ impl DocBuffer {
         self.rope.to_string()
     }
 
+    /// Borrow the underlying rope directly so hot paths (like incremental
+    /// highlighting) can inspect lines without copying the whole note.
     pub fn rope(&self) -> &Rope {
         &self.rope
     }

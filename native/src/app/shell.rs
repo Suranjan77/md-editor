@@ -22,12 +22,13 @@ impl MdEditor {
             | ShellMessage::SplitViewDragStart
             | ShellMessage::SplitViewReset
             | ShellMessage::OpenContextMenu(..)
-            | ShellMessage::CloseContextMenu) => self.ui.update(Message::Shell(m)),
+            | ShellMessage::CloseContextMenu) => self.ui.update_shell(m).map(Message::Shell),
             ShellMessage::RetrySave => Task::done(Message::Editor(EditorMessage::Save)),
             ShellMessage::CommandPaletteOpen => {
                 let task = self
                     .ui
-                    .update(Message::Shell(ShellMessage::CommandPaletteOpen));
+                    .update_shell(ShellMessage::CommandPaletteOpen)
+                    .map(Message::Shell);
                 Task::batch(vec![
                     task,
                     operation::focus(iced::advanced::widget::Id::new(
@@ -38,7 +39,7 @@ impl MdEditor {
             m @ ShellMessage::TrackerToggle => {
                 self.graph.visible = false;
                 self.ui.settings_visible = false;
-                self.tracker.update(Message::Shell(m), &self.state)
+                self.tracker.update(m, &self.state).map(Message::Shell)
             }
             ShellMessage::CommandPaletteFileClicked(path) => {
                 self.ui.command_palette_visible = false;
@@ -52,6 +53,13 @@ impl MdEditor {
             }
             ShellMessage::CommandPaletteOpenToSide => self.on_palette_open_to_side(),
             ShellMessage::OverlaySubmitCurrent => self.on_overlay_submit_current(),
+            ShellMessage::OpenNoteHistory => self.open_note_history(),
+            ShellMessage::SelectNoteHistory(idx) => self.select_note_history(idx),
+            ShellMessage::RestoreNoteHistory => self.restore_note_history(),
+            ShellMessage::CloseNoteHistory => {
+                self.ui.note_history = None;
+                Task::none()
+            }
             m @ (ShellMessage::TrackerStart
             | ShellMessage::TrackerStop
             | ShellMessage::TrackerTabSelected(_)
@@ -65,7 +73,7 @@ impl MdEditor {
             | ShellMessage::TrackerManualNotesChanged(_)
             | ShellMessage::TrackerManualAdd
             | ShellMessage::TrackerSessionDelete(_)) => {
-                self.tracker.update(Message::Shell(m), &self.state)
+                self.tracker.update(m, &self.state).map(Message::Shell)
             }
             ShellMessage::SplitViewToggle => self.toggle_split(),
             ShellMessage::ClosePane(pane) => self.close_pane(pane),
@@ -120,9 +128,8 @@ impl MdEditor {
                 self.ui.hovered_drop_files.clear();
                 Task::none()
             }
-            ShellMessage::FileDropped(id, _) if Some(id) == self.ink_window => {
-                self.ui.toast = Some("Drop files on the main window to add them".to_string());
-                Task::none()
+            ShellMessage::FileDropped(id, path) if Some(id) == self.ink_window => {
+                self.on_ink_file_dropped(path)
             }
             ShellMessage::FileDropped(_, path) => self.on_file_dropped(path),
             ShellMessage::FocusRegionNext => {
@@ -319,5 +326,72 @@ impl MdEditor {
             self.ui
                 .focused_region
                 .step(forward, self.vault.sidebar_visible, has_side_panel, true);
+    }
+
+    fn open_note_history(&mut self) -> Task<Message> {
+        let Some(path) = self.active_path.clone() else {
+            self.ui.notify(
+                crate::ui::ToastKind::Info,
+                "Open a note to view its history",
+                false,
+            );
+            return Task::none();
+        };
+        if self.showing_pdf || self.active_image.is_some() {
+            self.ui.notify(
+                crate::ui::ToastKind::Info,
+                "Note history is available for Markdown notes",
+                false,
+            );
+            return Task::none();
+        }
+        let entries = md_editor_core::history::list_note_history(&self.state, &path);
+        let preview = entries
+            .first()
+            .and_then(|e| {
+                md_editor_core::history::load_history_content(&self.state, &path, &e.source).ok()
+            })
+            .unwrap_or_default();
+        self.ui.note_history = Some(crate::ui_state::NoteHistoryState {
+            path,
+            entries,
+            selected: 0,
+            preview,
+        });
+        Task::none()
+    }
+
+    fn select_note_history(&mut self, idx: usize) -> Task<Message> {
+        let Some(ref mut hist) = self.ui.note_history else {
+            return Task::none();
+        };
+        let Some(entry) = hist.entries.get(idx).cloned() else {
+            return Task::none();
+        };
+        hist.selected = idx;
+        hist.preview =
+            md_editor_core::history::load_history_content(&self.state, &hist.path, &entry.source)
+                .unwrap_or_else(|err| format!("Could not load version: {err}"));
+        Task::none()
+    }
+
+    fn restore_note_history(&mut self) -> Task<Message> {
+        let Some(hist) = self.ui.note_history.take() else {
+            return Task::none();
+        };
+        if self.active_path.as_deref() != Some(hist.path.as_str()) {
+            return Task::none();
+        }
+        self.editor.buffer.replace_all_text(&hist.preview);
+        self.editor.mark_dirty_now();
+        self.editor.buffer_revision = self.editor.buffer_revision.wrapping_add(1);
+        let changed = self.editor.refresh_highlighting();
+        let task = self.load_editor_resources_in(changed);
+        self.ui.notify(
+            crate::ui::ToastKind::Success,
+            "Restored version — Ctrl+Z to undo",
+            false,
+        );
+        task
     }
 }

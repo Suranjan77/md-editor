@@ -18,6 +18,26 @@ pub enum Message {
     FromPane(crate::app::workspace::PaneId, Box<Message>),
     /// A result for a pane (a task it started): runs in that pane, focus stays.
     ToPane(crate::app::workspace::PaneId, Box<Message>),
+    /// Explicit pane-scoped envelope for pane-owned families (`Editor`, `Pdf`, `Tabs`).
+    Pane(crate::app::workspace::PaneId, PaneMessage),
+}
+
+/// Pane-owned message families routed with explicit `PaneId` provenance.
+#[derive(Debug, Clone)]
+pub enum PaneMessage {
+    Editor(EditorMessage),
+    Pdf(PdfMessage),
+    Tabs(TabsMessage),
+}
+
+impl From<PaneMessage> for Message {
+    fn from(message: PaneMessage) -> Self {
+        match message {
+            PaneMessage::Editor(m) => Message::Editor(m),
+            PaneMessage::Pdf(m) => Message::Pdf(m),
+            PaneMessage::Tabs(m) => Message::Tabs(m),
+        }
+    }
 }
 
 /// Saved workspace layouts ("desks"). Handled by `app/desks.rs`.
@@ -163,6 +183,7 @@ pub enum GraphMessage {
     ShowSketchesToggled(bool),
     ShowMissingToggled(bool),
     ShowOrphansToggled(bool),
+    LensToggled(crate::graph_state::GraphLens),
     NodeSelected(Option<String>),
     /// Step selection forward or backward across currently visible nodes (`Tab` / `Shift+Tab`).
     CycleNode(isize),
@@ -229,6 +250,10 @@ pub enum ShellMessage {
     /// `Ctrl+Enter` in the command palette: open the selected file to the side.
     CommandPaletteOpenToSide,
     OverlaySubmitCurrent,
+    OpenNoteHistory,
+    SelectNoteHistory(usize),
+    RestoreNoteHistory,
+    CloseNoteHistory,
     ImageZoomIn,
     ImageZoomOut,
     ImageZoomFit,
@@ -418,6 +443,8 @@ pub enum PdfMessage {
     OrphanReport,
     AddQuickNote(String, String),
     LinkNote(String, String),
+    QuoteHighlightToCompanion(String),
+    QuoteSelectionToCompanion,
     OpenLinkedNote(String),
     AnnotationFocused {
         document_path: String,
@@ -492,6 +519,11 @@ pub enum InkMessage {
     ToolSelected(crate::ink::Tool),
     EraserModeSelected(crate::ink::EraserMode),
     PaperSelected(crate::ink::document::PaperStyle),
+    PaperToneSelected(crate::ink::document::PaperTone),
+    PressureCurveSelected(crate::ink::PressureCurve),
+    DuplicateSelection,
+    ScaleSelection(f32),
+    CopySelectionSvg,
     ColorSelected(iced::Color),
     SizeSelected(f32),
     Pan {
@@ -641,6 +673,7 @@ pub enum Shortcut {
     RunCodeBlock,
     Settings,
     RenameEntry,
+    NoteHistory,
     CycleFocusNext,
     CycleFocusPrev,
     Escape,

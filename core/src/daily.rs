@@ -260,15 +260,24 @@ fn collect_synthesis_callouts(
     vault_root: &Path,
     entries: &[crate::types::FileEntry],
 ) -> Vec<String> {
+    // Rank notes by modification recency (newest first, deterministic path
+    // tie-break) so active research questions and claims surface ahead of old ones.
+    let mut ranked: Vec<(std::time::SystemTime, &crate::types::FileEntry)> = entries
+        .iter()
+        .filter(|e| !e.is_dir && !e.path.starts_with("daily/"))
+        .filter(|e| is_markdown_path(&vault_root.join(&e.path)))
+        .map(|e| {
+            let mtime = fs::metadata(vault_root.join(&e.path))
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (mtime, e)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+
     let mut items = Vec::new();
-    for entry in entries {
-        if entry.is_dir || entry.path.starts_with("daily/") {
-            continue;
-        }
+    for (_, entry) in ranked {
         let abs = vault_root.join(&entry.path);
-        if !is_markdown_path(&abs) {
-            continue;
-        }
         let Ok(content) = fs::read_to_string(&abs) else {
             continue;
         };

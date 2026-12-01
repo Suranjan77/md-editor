@@ -224,9 +224,22 @@ impl InkState {
         if !self.drawing {
             return false;
         }
+        let curved = self.pressure_curve.apply(pressure);
+        let now = std::time::Instant::now();
+        match self.dwell_anchor {
+            Some((anchor, _)) => {
+                let d = position.sub(anchor);
+                if (d.x * d.x + d.y * d.y).sqrt() > snap::HOLD_TO_SNAP_MAX_DRIFT {
+                    self.dwell_anchor = Some((position, now));
+                }
+            }
+            None => {
+                self.dwell_anchor = Some((position, now));
+            }
+        }
         self.live.push(InkPoint {
             pos: position,
-            pressure,
+            pressure: curved,
         });
         self.last_screen = Some(screen);
         true
@@ -286,10 +299,24 @@ impl InkState {
             return false;
         }
 
+        let dwelled = self
+            .dwell_anchor
+            .take()
+            .is_some_and(|(_, since)| since.elapsed() >= snap::HOLD_TO_SNAP_DWELL);
         let (size, color, kind) = self.active_stroke_style();
-        let stroke = InkStroke::from_points(&self.live, size, color, kind);
+        let raw_points = std::mem::take(&mut self.live);
+        let stroke = InkStroke::from_points(&raw_points, size, color, kind);
+        let last_idx = self.document.strokes().len();
         self.document.push(stroke);
-        self.live.clear();
+        if dwelled
+            && kind == document::StrokeKind::Pen
+            && let Some(shape) = snap::recognize(&raw_points)
+        {
+            let avg_p =
+                raw_points.iter().map(|p| p.pressure).sum::<f32>() / raw_points.len().max(1) as f32;
+            let snapped = InkStroke::from_points(&shape.to_points(avg_p), size, color, kind);
+            self.document.replace_stroke(last_idx, snapped);
+        }
         self.invalidate();
         // The stroke is committed in page space, so moving the view now leaves
         // it exactly where it was written.
@@ -345,6 +372,89 @@ impl InkState {
             self.dirty = true;
             self.cache.clear();
         }
+    }
+
+    /// Set the page's paper tone (`Adaptive`, `Dark`, `Light`).
+    pub fn set_paper_tone(&mut self, tone: document::PaperTone) {
+        if self.document.paper_tone != tone {
+            self.document.paper_tone = tone;
+            self.dirty = true;
+            self.cache.clear();
+        }
+    }
+
+    /// Place an image or PDF-crop backdrop layer beneath strokes.
+    pub fn add_backdrop(&mut self, backdrop: backdrop::InkBackdrop) {
+        self.document.backdrops.push(backdrop);
+        self.dirty = true;
+        self.cache.clear();
+    }
+
+    /// Recolour all lasso-selected strokes as one undoable step.
+    pub fn recolor_selection(&mut self, color: Color) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let indices = self.selection.clone();
+        self.document.recolor_strokes(&indices, rgba(color));
+        self.dirty = true;
+        self.cache.clear();
+        true
+    }
+
+    /// Adjust the stroke width of all lasso-selected strokes as one undoable step.
+    pub fn resize_selection_width(&mut self, size: f32) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let indices = self.selection.clone();
+        self.document.resize_stroke_widths(&indices, size);
+        self.dirty = true;
+        self.cache.clear();
+        true
+    }
+
+    /// Scale all lasso-selected strokes around their bounding-box centre.
+    pub fn scale_selection(&mut self, factor: f32) -> bool {
+        let Some((min, max)) = self.selection_bounds() else {
+            return false;
+        };
+        let pivot = Vec2::new((min.x + max.x) * 0.5, (min.y + max.y) * 0.5);
+        let indices = self.selection.clone();
+        self.document.scale_strokes(&indices, pivot, factor);
+        self.dirty = true;
+        self.cache.clear();
+        true
+    }
+
+    /// Duplicate all lasso-selected strokes shifted by `(16, 16)` and select
+    /// the copies.
+    pub fn duplicate_selection(&mut self) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let indices = self.selection.clone();
+        self.selection = self
+            .document
+            .duplicate_strokes(&indices, Vec2::new(16.0, 16.0));
+        self.dirty = true;
+        self.cache.clear();
+        true
+    }
+
+    /// Export only the currently selected strokes as a standalone SVG document.
+    pub fn selection_as_svg(&self) -> Option<String> {
+        if self.selection.is_empty() {
+            return None;
+        }
+        let mut sub = InkDocument::new();
+        sub.paper_tone = self.document.paper_tone;
+        for &idx in &self.selection {
+            if let Some(stroke) = self.document.strokes().get(idx) {
+                sub.push(stroke.clone());
+            }
+        }
+        svg::to_svg(&sub).ok()
     }
 
     /// Drop an in-progress stroke or lasso without committing it.

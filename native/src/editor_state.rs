@@ -95,7 +95,7 @@ pub struct EditorPane {
     pending_math: HashMap<String, latex::MathStyleRequest>,
     failed_math: std::collections::HashSet<String>,
     /// Display scale the current math_cache contents were rasterized for.
-    math_scale_factor: f32,
+    pub(crate) math_scale_factor: f32,
 
     /// Buffers for documents visited earlier in this session, keyed by
     /// vault-relative path, each with the scroll offset it was left at.
@@ -544,6 +544,19 @@ impl EditorPane {
             affected = true;
         }
         affected
+    }
+
+    /// Mark decoded inline sketches (`.ink.svg`) stale so they re-render, e.g.
+    /// after a theme change recolours neutral ink; the old pictures stay up
+    /// until the new decode lands.
+    pub fn invalidate_ink_images(&mut self) {
+        for key in self.image_cache.keys() {
+            if crate::ink::is_sketch_path(image_link_path(key).as_str()) {
+                self.stale_images.insert(key.clone());
+            }
+        }
+        self.pending_images
+            .retain(|p| !crate::ink::is_sketch_path(&p.to_string_lossy()));
     }
 
     /// Drop every decoded image and what is known about missing ones: on a

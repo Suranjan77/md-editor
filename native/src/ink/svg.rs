@@ -2,8 +2,6 @@
 
 use std::fmt::Write as _;
 
-use iced::Color;
-
 use super::document::{InkDocument, StrokeKind};
 use super::stroke::{self, StrokeOptions, Vec2};
 
@@ -36,6 +34,7 @@ pub fn to_svg(doc: &InkDocument) -> Result<String, String> {
     let (vx, vy, vw, vh) = outlines
         .iter()
         .filter_map(|(outline, ..)| stroke::bounds(outline))
+        .chain(doc.backdrops.iter().map(|b| b.bounds()))
         .reduce(|(a0, a1), (b0, b1)| {
             (
                 Vec2::new(a0.x.min(b0.x), a0.y.min(b0.y)),
@@ -58,18 +57,53 @@ pub fn to_svg(doc: &InkDocument) -> Result<String, String> {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:.2} {vy:.2} {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">"
     );
     out.push_str("  <style>\n");
-    out.push_str("    .ink-neutral { fill: #18181b; }\n");
-    out.push_str("    @media (prefers-color-scheme: dark) { .ink-neutral { fill: #e3e6ed; } }\n");
+    match doc.paper_tone {
+        super::document::PaperTone::Adaptive => {
+            out.push_str("    .ink-neutral { fill: #18181b; }\n");
+            out.push_str(
+                "    @media (prefers-color-scheme: dark) { .ink-neutral { fill: #e3e6ed; } }\n",
+            );
+        }
+        super::document::PaperTone::Dark => {
+            out.push_str("    .ink-neutral { fill: #e3e6ed; }\n");
+        }
+        super::document::PaperTone::Light => {
+            out.push_str("    .ink-neutral { fill: #18181b; }\n");
+        }
+    }
     out.push_str("  </style>\n");
     out.push_str("  <metadata id=\"md-editor-ink\">");
     push_xml_escaped(&mut out, &json);
     out.push_str("</metadata>\n");
+    match doc.paper_tone {
+        super::document::PaperTone::Dark => {
+            out.push_str("  <rect width=\"100%\" height=\"100%\" fill=\"#131316\"/>\n");
+        }
+        super::document::PaperTone::Light => {
+            out.push_str("  <rect width=\"100%\" height=\"100%\" fill=\"#fafaf9\"/>\n");
+        }
+        super::document::PaperTone::Adaptive => {}
+    }
+    if !doc.backdrops.is_empty() {
+        out.push_str("  <g id=\"ink-backdrops\">\n");
+        for bd in &doc.backdrops {
+            out.push_str("    <image x=\"");
+            let _ = write!(
+                out,
+                "{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" href=\"",
+                bd.x, bd.y, bd.width, bd.height
+            );
+            push_xml_escaped(&mut out, &bd.href);
+            out.push_str("\"/>\n");
+        }
+        out.push_str("  </g>\n");
+    }
     out.push_str("  <g id=\"ink-strokes\">\n");
 
     for pass in [StrokeKind::Highlighter, StrokeKind::Pen] {
         for (outline, color, _) in outlines.iter().filter(|(.., kind)| *kind == pass) {
             out.push_str("    <path ");
-            if is_neutral_color(*color) {
+            if super::is_neutral_color(*color) {
                 out.push_str("class=\"ink-neutral\" ");
             } else {
                 let _ = write!(
@@ -108,13 +142,6 @@ pub fn from_svg(svg: &str) -> Result<InkDocument, String> {
         xml_unescape(trimmed)
     };
     InkDocument::from_json(json.trim())
-}
-
-fn is_neutral_color(c: [f32; 4]) -> bool {
-    let color = Color::from_rgba(c[0], c[1], c[2], c[3]);
-    super::same_color(color, super::COLOR_PRESETS[0].1)
-        || super::same_color(color, crate::design::palette::INK_ON_LIGHT)
-        || super::same_color(color, crate::design::palette::INK_ON_DARK)
 }
 
 fn channel(value: f32) -> u8 {

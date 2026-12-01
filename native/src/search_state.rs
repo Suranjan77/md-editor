@@ -20,7 +20,7 @@ use iced::Task;
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 
 use crate::editor::buffer::DocBuffer;
-use crate::messages::{Message, SearchMessage};
+use crate::messages::SearchMessage;
 use crate::search::DocumentMatch;
 
 use md_editor_core::pdf::PdfSearchMatch;
@@ -79,13 +79,13 @@ impl SearchState {
     /// changes that re-run the search, and result navigation (which moves the
     /// editor cursor or scrolls a pane), stay on the shell as cross-cutting
     /// coordination.
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: SearchMessage) -> Task<SearchMessage> {
         match message {
-            Message::Search(SearchMessage::ReplaceChanged(replace)) => {
+            SearchMessage::ReplaceChanged(replace) => {
                 self.replace = replace;
                 Task::none()
             }
-            Message::Search(SearchMessage::ToggleReplaceRow) => {
+            SearchMessage::ToggleReplaceRow => {
                 self.replace_visible = !self.replace_visible;
                 Task::none()
             }

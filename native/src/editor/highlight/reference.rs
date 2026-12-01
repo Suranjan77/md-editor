@@ -15,7 +15,7 @@ pub fn highlight_markdown(text: &str) -> Vec<StyledLine> {
     let mut current_block_id: usize = 0;
     let mut code_highlighter: Option<syntect::easy::HighlightLines<'static>> = None;
     let all: Vec<&str> = text.split('\n').collect();
-    let mut opens_frontmatter = super::frontmatter_closes(&all);
+    let mut opens_frontmatter = super::frontmatter_closes(all.as_slice());
     let mut in_frontmatter = false;
 
     for raw_line in all {

@@ -33,6 +33,15 @@ pub struct ActiveContextMenu {
     pub y: f32,
 }
 
+/// Active Note History & Git scrubber drawer state.
+#[derive(Debug, Clone)]
+pub struct NoteHistoryState {
+    pub path: String,
+    pub entries: Vec<md_editor_core::history::HistoryEntry>,
+    pub selected: usize,
+    pub preview: String,
+}
+
 pub struct UiState {
     // Modals & inline validation
     pub active_modal: Option<views::modals::ModalType>,
@@ -40,6 +49,7 @@ pub struct UiState {
     pub modal_error: Option<String>,
     pub modal_parent_override: Option<String>,
     pub link_note_picker_search: String,
+    pub note_history: Option<NoteHistoryState>,
 
     // Command palette
     pub command_palette_visible: bool,
@@ -104,6 +114,7 @@ impl UiState {
             modal_error: None,
             modal_parent_override: None,
             link_note_picker_search: String::new(),
+            note_history: None,
             command_palette_visible: false,
             command_palette_query: String::new(),
             commands: views::command_palette::get_commands(),
@@ -225,28 +236,28 @@ impl UiState {
         self.toast = self.toast_queue.last().map(|t| t.text.clone());
     }
 
-    /// Handle messages that mutate only UI chrome state.
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    /// Handle vault modal messages that mutate only UI modal state.
+    pub fn update_modal(&mut self, message: VaultMessage) -> Task<Message> {
         use views::modals::ModalType;
         match message {
-            Message::Vault(VaultMessage::CreateFileDialog) => {
+            VaultMessage::CreateFileDialog => {
                 self.open_name_modal(ModalType::CreateFile, None);
             }
-            Message::Vault(VaultMessage::CreateFolderDialog) => {
+            VaultMessage::CreateFolderDialog => {
                 self.open_name_modal(ModalType::CreateFolder, None);
             }
-            Message::Vault(VaultMessage::NewNoteInFolder(folder)) => {
+            VaultMessage::NewNoteInFolder(folder) => {
                 self.open_name_modal(ModalType::CreateFile, Some(folder));
             }
-            Message::Vault(VaultMessage::NewFolderInFolder(folder)) => {
+            VaultMessage::NewFolderInFolder(folder) => {
                 self.open_name_modal(ModalType::CreateFolder, Some(folder));
             }
-            Message::Vault(VaultMessage::DeleteFileDialog(path)) => {
+            VaultMessage::DeleteFileDialog(path) => {
                 self.active_modal = Some(ModalType::Delete(path));
                 self.modal_error = None;
                 self.context_menu = None;
             }
-            Message::Vault(VaultMessage::RenameEntryDialog(path)) => {
+            VaultMessage::RenameEntryDialog(path) => {
                 self.modal_input = std::path::Path::new(&path)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -256,11 +267,11 @@ impl UiState {
                 self.active_modal = Some(ModalType::Rename(path));
                 self.context_menu = None;
             }
-            Message::Vault(VaultMessage::NameModalInputChanged(input)) => {
+            VaultMessage::NameModalInputChanged(input) => {
                 self.modal_input = input;
                 self.modal_error = None;
             }
-            Message::Vault(VaultMessage::PdfLinkNoteFolderSelected(folder)) => {
+            VaultMessage::PdfLinkNoteFolderSelected(folder) => {
                 if self.link_note_modal_open() {
                     let filename = note_filename_from_path(&self.modal_input);
                     self.modal_input = if folder.is_empty() {
@@ -271,25 +282,25 @@ impl UiState {
                     self.modal_error = None;
                 }
             }
-            Message::Vault(VaultMessage::PdfLinkNoteFileSelected(path)) => {
+            VaultMessage::PdfLinkNoteFileSelected(path) => {
                 if self.link_note_modal_open() {
                     self.modal_input = normalize_note_path(&path);
                     self.modal_error = None;
                 }
             }
-            Message::Vault(VaultMessage::PdfLinkNotePickerSearchChanged(query)) => {
+            VaultMessage::PdfLinkNotePickerSearchChanged(query) => {
                 if self.link_note_modal_open() {
                     self.link_note_picker_search = query;
                 }
             }
-            Message::Vault(VaultMessage::NameModalCancel) => {
+            VaultMessage::NameModalCancel => {
                 self.active_modal = None;
                 self.modal_input.clear();
                 self.modal_error = None;
                 self.modal_parent_override = None;
                 self.link_note_picker_search.clear();
             }
-            Message::Vault(VaultMessage::NameModalSubmitCurrent) => {
+            VaultMessage::NameModalSubmitCurrent => {
                 if matches!(self.active_modal, Some(ModalType::SaveDesk)) {
                     return Task::done(Message::Desks(crate::messages::DesksMessage::Save(
                         self.modal_input.clone(),
@@ -315,33 +326,41 @@ impl UiState {
                     )));
                 }
             }
-            Message::Shell(ShellMessage::CommandPaletteOpen) => {
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Handle shell chrome messages that mutate only UI state.
+    pub fn update_shell(&mut self, message: ShellMessage) -> Task<ShellMessage> {
+        match message {
+            ShellMessage::CommandPaletteOpen => {
                 self.command_palette_visible = true;
                 self.command_palette_query.clear();
                 self.palette_selected = 0;
                 self.context_menu = None;
                 self.tab_overflow_open = false;
             }
-            Message::Shell(ShellMessage::CommandPaletteQueryChanged(query)) => {
+            ShellMessage::CommandPaletteQueryChanged(query) => {
                 self.command_palette_query = query;
                 self.palette_selected = 0;
             }
-            Message::Shell(ShellMessage::ShowToast(text)) => {
+            ShellMessage::ShowToast(text) => {
                 self.toast = Some(text);
                 self.sync_legacy_toast();
             }
-            Message::Shell(ShellMessage::ToastHide) => {
+            ShellMessage::ToastHide => {
                 self.toast_queue.retain(|t| t.persistent);
                 self.toast = self.toast_queue.last().map(|t| t.text.clone());
             }
-            Message::Shell(ShellMessage::DismissToast(id)) => self.dismiss_toast(id),
-            Message::Shell(ShellMessage::SplitViewDragStart) => self.is_resizing_split = true,
-            Message::Shell(ShellMessage::SplitViewReset) => self.split_ratio = 0.5,
-            Message::Shell(ShellMessage::OpenContextMenu(target, x, y)) => {
+            ShellMessage::DismissToast(id) => self.dismiss_toast(id),
+            ShellMessage::SplitViewDragStart => self.is_resizing_split = true,
+            ShellMessage::SplitViewReset => self.split_ratio = 0.5,
+            ShellMessage::OpenContextMenu(target, x, y) => {
                 self.context_menu = Some(ActiveContextMenu { target, x, y });
                 self.tab_overflow_open = false;
             }
-            Message::Shell(ShellMessage::CloseContextMenu) => {
+            ShellMessage::CloseContextMenu => {
                 self.context_menu = None;
                 self.tab_overflow_open = false;
             }

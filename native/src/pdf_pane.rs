@@ -19,7 +19,7 @@ use md_editor_core::pdf::{
     LinkInfo, PdfAnnotation, PdfAnnotationColor, PdfPageText, PdfSearchMatch,
 };
 
-use crate::messages::{Message, PdfMessage};
+use crate::messages::PdfMessage;
 use crate::views::interactive_pdf::PdfSelection;
 use crate::views::pdf_viewer::{PDF_PAGE_LIST_PADDING, PDF_PAGE_SPACING};
 
@@ -166,9 +166,9 @@ impl PdfPane {
     /// and selection clearing. Arms that need the shared `AppState`, resolve
     /// vault paths, or render/navigate (which the shell coordinates) stay on
     /// the shell.
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: PdfMessage) -> Task<PdfMessage> {
         match message {
-            Message::Pdf(PdfMessage::PageSizesLoaded(generation, path, sizes)) => {
+            PdfMessage::PageSizesLoaded(generation, path, sizes) => {
                 if generation != self.render_generation
                     && self.active_path.as_deref() != Some(path.as_str())
                 {
@@ -182,12 +182,12 @@ impl PdfPane {
                     self.placeholder_page_size = self.first_page_size();
                 }
                 if self.fit_to_width && self.total_pages > 0 {
-                    Task::done(Message::Pdf(PdfMessage::FitToWidth))
+                    Task::done(PdfMessage::FitToWidth)
                 } else {
                     Task::none()
                 }
             }
-            Message::Pdf(PdfMessage::RenderSkipped(generation, page)) => {
+            PdfMessage::RenderSkipped(generation, page) => {
                 self.pending_pages.remove(&page);
                 if generation != self.render_generation {
                     return Task::none();
@@ -198,12 +198,12 @@ impl PdfPane {
                 }
                 Task::none()
             }
-            Message::Pdf(PdfMessage::ClosePdfLinkPreview) => {
+            PdfMessage::ClosePdfLinkPreview => {
                 self.link_preview = None;
                 self.link_preview_size = None;
                 Task::none()
             }
-            Message::Pdf(PdfMessage::PageTextLoaded(generation, page, res)) => {
+            PdfMessage::PageTextLoaded(generation, page, res) => {
                 self.pending_text.remove(&page);
                 if generation == self.document_generation
                     && let Ok(page_text) = res
@@ -218,7 +218,7 @@ impl PdfPane {
                 }
                 Task::none()
             }
-            Message::Pdf(PdfMessage::SelectionCleared) => {
+            PdfMessage::SelectionCleared => {
                 self.selection = None;
                 Task::none()
             }

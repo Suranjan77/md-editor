@@ -4,7 +4,7 @@ use iced::widget::Column;
 use iced::{Alignment, Element, Renderer, Theme};
 
 use crate::design::metrics::SPACE_2;
-use crate::messages::{Message, ShellMessage};
+use crate::messages::ShellMessage;
 use crate::ui::{ToastKind, toast};
 use crate::ui_state::ToastEntry;
 
@@ -13,13 +13,13 @@ pub fn view_stack<'a>(
     queue: &'a [ToastEntry],
     fallback_text: &'a str,
     opacity: f32,
-) -> Element<'a, Message, Theme, Renderer> {
+) -> Element<'a, ShellMessage, Theme, Renderer> {
     if queue.is_empty() {
         return toast(
             fallback_text,
             ToastKind::Info,
             None,
-            Message::Shell(ShellMessage::ToastHide),
+            ShellMessage::ToastHide,
             opacity,
         );
     }
@@ -31,8 +31,8 @@ pub fn view_stack<'a>(
             entry.kind,
             entry
                 .can_retry_save
-                .then_some(("Retry", Message::Shell(ShellMessage::RetrySave))),
-            Message::Shell(ShellMessage::DismissToast(entry.id)),
+                .then_some(("Retry", ShellMessage::RetrySave)),
+            ShellMessage::DismissToast(entry.id),
             item_opacity,
         )
     });

@@ -69,6 +69,15 @@ pub struct GraphNode {
     pub incoming: usize,
     /// Weighted number of outgoing relationships.
     pub outgoing: usize,
+    /// Normalized hierarchical tags (without `#`) from YAML frontmatter and body.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Whether this note contains at least one `[!claim]` callout.
+    #[serde(default)]
+    pub has_claim: bool,
+    /// Whether this PDF has highlights in `pdf_annotations`.
+    #[serde(default)]
+    pub has_pdf_highlights: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -9,7 +9,8 @@ use crate::design::metrics::{BORDER_WIDTH, ControlSize, RADIUS_SM, SPACE_1, SPAC
 use crate::design::{ContentHue, TextRole, tokens};
 use crate::messages::{EditorMessage, Message, PdfMessage, SearchMessage, Shortcut};
 use crate::ui::{
-    Button, Icon, IconButton, TextField, TooltipPosition, empty_state, toolbar_frame, with_tooltip,
+    Button, Icon, IconButton, TextField, ToolbarDock, TooltipPosition, empty_state, toolbar_frame,
+    with_tooltip,
 };
 use crate::views::interactive_pdf::{InteractivePdf, PageEvents, PdfSelection};
 use crate::views::viewer_toolbar::{self, PositionField, ViewerToolbar, ZoomControls};
@@ -17,6 +18,10 @@ use crate::views::viewer_toolbar::{self, PositionField, ViewerToolbar, ZoomContr
 pub(crate) const PDF_PAGE_LIST_PADDING: f32 = 20.0;
 pub(crate) const PDF_PAGE_SPACING: f32 = 20.0;
 pub const PDF_SEARCH_INPUT_ID: &str = "pdf_search_input";
+/// The PDF toolbar sits along the bottom of the pane.
+pub(crate) const PDF_TOOLBAR_DOCK: ToolbarDock = ToolbarDock::Bottom;
+/// Tooltips on the PDF toolbar open away from its edge.
+pub(crate) const PDF_TOOLBAR_TIP: TooltipPosition = PDF_TOOLBAR_DOCK.tooltip_position();
 
 fn empty_pdf_state_message(load_error: Option<&str>) -> &str {
     load_error.unwrap_or("Loading PDF...")
@@ -230,7 +235,7 @@ fn swatch<'a>(
         chip,
         &format!("Highlight {}", hue.label().to_lowercase()),
         None,
-        TooltipPosition::Bottom,
+        PDF_TOOLBAR_TIP,
     )
 }
 
@@ -243,12 +248,14 @@ fn selection_tools<'a>() -> Vec<Element<'a, Message, Theme, Renderer>> {
     }
     items.push(
         IconButton::new(Icon::Refresh, "Quick highlight (next colour)")
+            .tooltip_position(PDF_TOOLBAR_TIP)
             .size(ControlSize::Sm)
             .on_press(Message::Pdf(PdfMessage::QuickHighlight))
             .build(),
     );
     items.push(
         IconButton::new(Icon::X, "Clear selection")
+            .tooltip_position(PDF_TOOLBAR_TIP)
             .size(ControlSize::Sm)
             .on_press(Message::Pdf(PdfMessage::SelectionCleared))
             .build(),
@@ -289,17 +296,26 @@ fn annotation_tools<'a>(
             )))
             .build(),
     };
+    let quote = Button::ghost("Quote")
+        .size(ControlSize::Sm)
+        .icon(Icon::TextLoose)
+        .on_press(Message::Pdf(PdfMessage::QuoteHighlightToCompanion(
+            ann.id.clone(),
+        )))
+        .build();
     let copy = IconButton::new(Icon::Copy, "Copy highlighted text")
+        .tooltip_position(PDF_TOOLBAR_TIP)
         .size(ControlSize::Sm)
         .on_press(Message::Pdf(PdfMessage::CopyAnnotationText(ann.id.clone())))
         .build();
     let delete = IconButton::new(Icon::Trash, "Delete highlight")
+        .tooltip_position(PDF_TOOLBAR_TIP)
         .size(ControlSize::Sm)
         .danger(true)
         .on_press(Message::Pdf(PdfMessage::DeleteHighlight(ann.id.clone())))
         .build();
     vec![
-        row![label("Highlight"), note, linked, copy, delete]
+        row![label("Highlight"), note, quote, linked, copy, delete]
             .spacing(SPACE_1)
             .align_y(Alignment::Center)
             .into(),
@@ -333,6 +349,7 @@ pub fn toolbar<'a>(props: PdfToolbarProps<'a>) -> Element<'a, Message, Theme, Re
                 .size(ControlSize::Sm)
                 .on_press(Message::Pdf(PdfMessage::OrphanReport))
                 .tooltip("Find highlights whose text moved or vanished", None)
+                .tooltip_position(PDF_TOOLBAR_TIP)
                 .build(),
         );
     }
@@ -355,6 +372,7 @@ pub fn toolbar<'a>(props: PdfToolbarProps<'a>) -> Element<'a, Message, Theme, Re
         };
         context.push(
             IconButton::new(Icon::Paperclip, tip)
+                .tooltip_position(PDF_TOOLBAR_TIP)
                 .size(ControlSize::Sm)
                 .selected(props.toc_visible)
                 .on_press(Message::Editor(EditorMessage::ToggleTOC))
@@ -388,6 +406,7 @@ pub fn toolbar<'a>(props: PdfToolbarProps<'a>) -> Element<'a, Message, Theme, Re
         find: Some(Message::KeyboardShortcut(Shortcut::Search)),
         context,
         title: None,
+        dock: PDF_TOOLBAR_DOCK,
     })
 }
 
@@ -507,7 +526,7 @@ pub fn view_continuous<'a>(props: ContinuousProps<'a>) -> Element<'a, Message, T
                     ),
                 )
             }
-            None => placeholder_page(i, display_size),
+            None => crate::views::pdf_selection_popover::placeholder_page(i, display_size),
         });
     }
     if last + 1 < display.len() {
@@ -743,31 +762,6 @@ fn rendered_page<'a>(
     .style(|_| container::Style {
         background: Some(iced::Background::Color(iced::Color::WHITE)),
         shadow: Elevation::Popover.shadow(),
-        ..Default::default()
-    })
-    .into()
-}
-
-/// A page-sized placeholder, so nothing jumps when the page renders.
-fn placeholder_page<'a>(index: usize, (w, h): (f32, f32)) -> Element<'a, Message, Theme, Renderer> {
-    let role = TextRole::Caption;
-    container(
-        text(format!("Page {}", index + 1))
-            .size(role.size())
-            .font(role.font())
-            .color(tokens().fg_tertiary),
-    )
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
-    .center_x(Length::Fixed(w))
-    .center_y(Length::Fixed(h))
-    .style(|_| container::Style {
-        background: Some(iced::Background::Color(tokens().bg_raised)),
-        border: iced::Border {
-            color: tokens().border_subtle,
-            width: BORDER_WIDTH,
-            radius: 0.0.into(),
-        },
         ..Default::default()
     })
     .into()

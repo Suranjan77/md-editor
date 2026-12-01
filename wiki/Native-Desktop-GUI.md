@@ -296,7 +296,9 @@ pointer.
   `MAX_RESULTS = 40`.
 - **Viewer toolbar** (`viewer_toolbar.rs`) — shared by PDFs and images:
   outline, an editable page field, zoom steps and an editable zoom field, fit
-  width / fit page, find, plus the view's own tools in the middle.
+  width / fit page, find, plus the view's own tools in the middle. Its `dock`
+  (`ui::ToolbarDock`) puts it at the top (images) or bottom (PDFs, `PDF_TOOLBAR_DOCK`) of the
+  pane; a bottom bar draws its divider above and opens tooltips upward.
 - **PDF viewer** (`pdf_viewer.rs`) and **interactive PDF** (`interactive_pdf.rs`) — the
   toolbar (highlight swatches from the content palette when text is selected, the focused
   highlight's actions), the find bar, and the continuous page list on the viewer ground,

@@ -90,3 +90,38 @@ fn highlighter_sits_under_writing_and_an_empty_page_is_nothing() {
     let centre = pixel(&image, image.width / 2.0, image.height / 2.0);
     assert!(centre[2] > 200 && centre[0] < 60, "pen on top: {centre:?}");
 }
+
+#[test]
+fn dark_drawn_neutral_strokes_render_dark_in_light_theme() {
+    let dark_neutral = crate::design::palette::INK_ON_DARK;
+    let accent = crate::ink::COLOR_PRESETS[2].1; // Rose
+    let mut doc = InkDocument::new();
+    doc.push(line(
+        (0.0, 0.0),
+        (120.0, 0.0),
+        [dark_neutral.r, dark_neutral.g, dark_neutral.b, 1.0],
+        StrokeKind::Pen,
+    ));
+    doc.push(line(
+        (0.0, 80.0),
+        (120.0, 80.0),
+        [accent.r, accent.g, accent.b, 1.0],
+        StrokeKind::Pen,
+    ));
+
+    let light_img = render_with_neutral(&doc, crate::design::LIGHT.doc_text).unwrap();
+    let ink_h = light_img.height - 2.0 * MARGIN;
+    let top = MARGIN + (ink_h - 80.0) / 2.0;
+
+    let neutral_px = pixel(&light_img, light_img.width / 2.0, top);
+    assert!(
+        neutral_px[3] > 200 && neutral_px[0] < 60 && neutral_px[1] < 60 && neutral_px[2] < 60,
+        "neutral stroke should be dark in Light Theme, got {neutral_px:?}"
+    );
+
+    let accent_px = pixel(&light_img, light_img.width / 2.0, top + 80.0);
+    assert!(
+        accent_px[3] > 200 && accent_px[0] > 180,
+        "accent stroke should preserve its colour, got {accent_px:?}"
+    );
+}

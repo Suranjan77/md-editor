@@ -643,6 +643,15 @@ fn v6_migration_adds_tags_json_and_pdf_crop_baselines_and_is_idempotent() {
         )
         .unwrap();
     assert!(has_baselines);
+
+    let has_snapshots: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'note_snapshots')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(has_snapshots);
 }
 
 #[test]
@@ -671,4 +680,76 @@ fn check_or_record_crop_drift_handles_embedded_doc_and_baselines() {
     assert!(!state.check_or_record_crop_drift(legacy_key, None, full_id));
     // Different document later -> true!
     assert!(state.check_or_record_crop_drift(legacy_key, None, other_id));
+}
+
+#[test]
+fn windows_app_dir_resolves_localappdata_and_ignores_empty() {
+    use std::ffi::OsString;
+
+    assert_eq!(windows_app_dir(None), None);
+    assert_eq!(windows_app_dir(Some(OsString::from(""))), None);
+    let base = windows_app_dir(Some(OsString::from("C:/Users/alice/AppData/Local"))).unwrap();
+    assert_eq!(
+        base,
+        PathBuf::from("C:/Users/alice/AppData/Local").join("md-editor")
+    );
+    assert_eq!(
+        base.join("logs"),
+        PathBuf::from("C:/Users/alice/AppData/Local")
+            .join("md-editor")
+            .join("logs")
+    );
+    assert_eq!(
+        base.join("cache"),
+        PathBuf::from("C:/Users/alice/AppData/Local")
+            .join("md-editor")
+            .join("cache")
+    );
+}
+
+#[test]
+fn macos_dir_resolves_library_subfolders_from_absolute_home() {
+    use std::ffi::OsString;
+
+    assert_eq!(macos_dir(None, "Library/Application Support"), None);
+    assert_eq!(
+        macos_dir(Some(OsString::from("relative/home")), "Library/Logs"),
+        None
+    );
+
+    let home = Some(OsString::from("/Users/alice"));
+    assert_eq!(
+        macos_dir(home.clone(), "Library/Application Support"),
+        Some(PathBuf::from(
+            "/Users/alice/Library/Application Support/md-editor"
+        ))
+    );
+    assert_eq!(
+        macos_dir(home.clone(), "Library/Logs"),
+        Some(PathBuf::from("/Users/alice/Library/Logs/md-editor"))
+    );
+    assert_eq!(
+        macos_dir(home, "Library/Caches"),
+        Some(PathBuf::from("/Users/alice/Library/Caches/md-editor"))
+    );
+}
+
+#[test]
+fn xdg_dir_prefers_explicit_var_over_home_default() {
+    use std::ffi::OsString;
+
+    let home = Some(OsString::from("/home/alice"));
+    assert_eq!(
+        xdg_dir(
+            Some(OsString::from("/custom/data")),
+            home.clone(),
+            ".local/share"
+        ),
+        Some(PathBuf::from("/custom/data"))
+    );
+    // Relative XDG var is ignored per XDG Base Directory Specification.
+    assert_eq!(
+        xdg_dir(Some(OsString::from("relative")), home, ".local/share"),
+        Some(PathBuf::from("/home/alice/.local/share"))
+    );
 }

@@ -148,6 +148,8 @@ pub enum EmptyReason {
     FiltersHideEverything,
 }
 
+pub use queries::GraphLens;
+
 pub struct GraphState {
     pub visible: bool,
     pub scope: GraphScope,
@@ -156,6 +158,7 @@ pub struct GraphState {
     pub show_sketches: bool,
     pub show_missing: bool,
     pub show_orphans: bool,
+    pub lens: GraphLens,
     pub selected_path: Option<String>,
     pub active_path: Option<String>,
     /// Node currently under the cursor (drives hover highlight + tooltip).
@@ -215,6 +218,7 @@ impl GraphState {
             show_sketches: true,
             show_missing: true,
             show_orphans: true,
+            lens: GraphLens::All,
             selected_path: None,
             active_path: None,
             hovered_path: None,
@@ -364,6 +368,17 @@ impl GraphState {
         }
     }
 
+    /// Toggle an epistemic lens (selecting the active lens again returns to `All`).
+    pub fn toggle_lens(&mut self, lens: GraphLens) {
+        self.lens = if self.lens == lens {
+            GraphLens::All
+        } else {
+            lens
+        };
+        self.rebuild_filtered();
+        self.request_fit();
+    }
+
     fn request_fit(&mut self) {
         self.fit_revision = self.fit_revision.wrapping_add(1);
     }
@@ -499,9 +514,13 @@ impl GraphState {
             && self.stats_cache.unconnected as f32 / total as f32 >= SHARE
     }
 
-    /// Whether any node/type filter is currently hiding something.
+    /// Whether any node/type filter or epistemic lens is currently hiding something.
     pub fn filters_active(&self) -> bool {
-        !self.show_pdfs || !self.show_sketches || !self.show_missing || !self.show_orphans
+        !self.show_pdfs
+            || !self.show_sketches
+            || !self.show_missing
+            || !self.show_orphans
+            || self.lens != GraphLens::All
     }
 
     pub fn reset_filters(&mut self) {
@@ -509,6 +528,7 @@ impl GraphState {
         self.show_sketches = true;
         self.show_missing = true;
         self.show_orphans = true;
+        self.lens = GraphLens::All;
         self.query.clear();
         self.rebuild_filtered();
         self.request_fit();
@@ -740,6 +760,9 @@ mod scale_probe {
                 exists: true,
                 incoming: 0,
                 outgoing: 0,
+                tags: Vec::new(),
+                has_claim: false,
+                has_pdf_highlights: false,
             });
         }
         for i in 0..n {

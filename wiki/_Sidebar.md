@@ -1,6 +1,7 @@
 ### MD Editor Wiki
 
 - [Home](Home.md)
+- [Evolution plan](../docs/plan.md)
 - [Open items](../docs/open-items.md)
 
 ---

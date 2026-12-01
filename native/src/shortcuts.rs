@@ -53,6 +53,14 @@ pub const REGISTRY: &[ShortcutSpec] = &[
         in_palette: true,
     },
     ShortcutSpec {
+        shortcut: Shortcut::NoteHistory,
+        label: "Note History…",
+        chord: "",
+        category: "Vault & Files",
+        icon: Icon::Undo,
+        in_palette: true,
+    },
+    ShortcutSpec {
         shortcut: Shortcut::InsertImage,
         label: "Insert Image…",
         chord: "",

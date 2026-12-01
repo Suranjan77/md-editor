@@ -108,6 +108,7 @@ fn apply_graph_view(graph: &mut GraphState, message: GraphMessage) {
         GraphMessage::ShowSketchesToggled(show) => graph.set_show_sketches(show),
         GraphMessage::ShowMissingToggled(show) => graph.set_show_missing(show),
         GraphMessage::ShowOrphansToggled(show) => graph.set_show_orphans(show),
+        GraphMessage::LensToggled(lens) => graph.toggle_lens(lens),
         GraphMessage::NodeSelected(path) => graph.select(path),
         GraphMessage::CycleNode(delta) => graph.cycle_node(delta),
         GraphMessage::ToggleSelectedPin => graph.toggle_selected_pin(),
