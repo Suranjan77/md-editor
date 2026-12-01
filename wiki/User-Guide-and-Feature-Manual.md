@@ -139,6 +139,7 @@ MD Editor shows formatted text and lets you edit the exact source, without a mod
 | PDF crops | `![alt](pdf://paper.pdf?page=4&crop=x,y,w,h)` | That part of the page, rendered live from the PDF; `Ctrl` + click opens the PDF there |
 | Sketches | `![sketch](lecture-sketch.ink.svg)` | A handwritten dual-mode vector page, drawn in the note; `Ctrl+Shift+I` starts one, `Ctrl` + click edits it |
 | Links | `[text](target)` | `Ctrl` + click to follow |
+| Tags | `#topic`, `#ml/attention` | Highlighted in accent colour; `Ctrl` + click searches the vault for that tag; also indexed from YAML frontmatter `tags:` |
 | Wikilinks | `[[Note]]`, `[[Note\|Label]]` | Resolve across subfolders by filename |
 | Horizontal rule | `---` | |
 
@@ -180,19 +181,24 @@ not deliver drops there); copy and paste, or use Insert image….
   (`1.` → `2.`); `Enter` on an *empty* list item clears the marker and leaves list mode.
 - **Completion** — typing `[[` lists vault notes and files (and `[[#heading` or
   `[[note#heading` lists headings inside the active or target note); typing `@` after
-  whitespace, `(`, `[`, or `;` searches `.bib` entries and vault PDFs (inserting a PDF-linked
-  `[[pdf|Author (Year)]]` wikilink when a matching PDF exists, or `[@key]` otherwise);
+  whitespace, `(`, `[`, or `;` searches `.bib` entries and vault PDFs (reading embedded PDF
+  title/author/date metadata alongside `Author - Year - Title` filenames, inserting a
+  PDF-linked `[[pdf|Author (Year)]]` wikilink when a matching PDF exists, or `[@key]`
+  otherwise); typing `#` after whitespace or an opening delimiter (or `#` followed by a
+  letter at the start of a line, so `# Heading` never pops up suggestions) completes vault
+  `#tags`;
   `/` at the start of a line lists blocks to insert (headings, tasks, callouts including
   `[!question]`, `[!claim]`, and `[!output]`, code, math, a table, a divider). `↑`/`↓`
   choose, `Enter` or `Tab` inserts, `Escape` closes, and clicking a row inserts it.
 - **Literate math & code blocks** — press `Ctrl+=` (*Evaluate Math*) inside `$...$` / `$$...$$`
   or on a selection to compute arithmetic and common LaTeX (`\frac`, `\sqrt`, `\pi`, trig,
   logs) and append `= result` in one undoable step. Press `Ctrl+Alt+R` (*Run Code Block*)
-  inside a `sh`, `bash`, or `python` fenced block to run it and insert or update a
-  `> [!output]` callout immediately below the fence. Nothing runs unless you ask. The code
-  runs in the note's folder **with your own permissions — it is not sandboxed**, so run only
-  code you trust. It stops after 5 seconds (with anything it started) and keeps at most
-  64 KB of output.
+  inside a `sh`, `bash`, `python`, `rust`, or `sqlite` fenced block to run it (`rust` wraps
+  snippets without `fn main` automatically and captures compiler diagnostics; `sqlite` runs
+  in-memory) and insert or update a `> [!output]` callout immediately below the fence.
+  Nothing runs unless you ask. The code runs in the note's folder **with your own permissions
+  — it is not sandboxed**, so run only code you trust. It stops after 5 seconds of execution
+  (with anything it started) and keeps at most 64 KB of output.
 - **Word-sized undo** — one `Ctrl+Z` takes back a burst of typing, not one character. A run
   breaks at a pause, a newline, or a cursor jump.
 
@@ -347,10 +353,13 @@ equation. With a note open (in the other pane, or behind the PDF), a line like
 caret, and the note shows that part of the page right there. With no note open, the line is
 copied to the clipboard. `Ctrl+Z` removes it in one step.
 
-Nothing is written to disk but that line. The picture is rendered from the PDF each time the
-note opens, so it stays sharp at any zoom and follows the PDF if you replace it with a new
-version. `Ctrl` + click the picture to open the PDF at that page. The `crop` numbers are
-points from the page's top-left corner, so you can also write or adjust them by hand.
+Nothing is written to disk but that line. Newly created crops stamp `&doc=<hash16>` from
+the PDF's content identity onto the link; if the underlying PDF file later changes (or, for
+older crops without `&doc=`, diverges from its first-seen baseline in SQLite), the rendered
+crop shows an amber border and a **PDF changed** badge in its top-right corner. The picture
+is rendered from the PDF each time the note opens, so it stays sharp at any zoom. `Ctrl` +
+click the picture to open the PDF at that page. The `crop` numbers are points from the
+page's top-left corner, so you can also write or adjust them by hand.
 
 Linking another highlight to the same note **appends** a section rather than overwriting the
 file, and re-linking the same highlight changes nothing. `Ctrl` + click the `pdf://` link from
@@ -407,12 +416,15 @@ time:
 Press `Ctrl+D` (or click **Daily desk** on the activity rail, or run *Daily Desk* from
 `Ctrl+P`) to open today's `daily/YYYY-MM-DD.md`:
 
-- If today's daily note already exists, it opens untouched.
+- If today's daily note already exists, its `## Activity` footer refreshes idempotently (when
+  not dirty) while your writing stays untouched.
 - If it is new, MD Editor rolls over unchecked `- [ ]` tasks from your most recent prior
-  daily note (ignoring completed `- [x]` tasks and code blocks), scans vault notes for up
-  to five `> [!question]` and `> [!claim]` callouts into a **Synthesis Brief** with
-  clickable wikilinks, and adds a Study Log line for the last day you logged study
-  sessions before today (sessions and hours that day).
+  daily note (ignoring completed `- [x]` tasks and code blocks), selects up to five due
+  items for the **Synthesis Brief** from vault `> [!question]` / `> [!claim]` callouts and
+  saved PDF highlights (clickable `pdf://` links) using expanding spaced intervals (`2, 4,
+  8, 16, 32` days since last surfaced in prior daily notes), adds a Study Log line for the
+  last day you logged study sessions before today, and appends an `## Activity` footer
+  listing notes edited and PDFs read or annotated that day.
 
 ---
 
@@ -459,8 +471,10 @@ ranked by relevance (a match in a file's name ranks highest), capped at 100. Two
 enough (`ML`, `AI`; one character for Chinese, Japanese or Korean), and the last word
 matches as you type it. `↑`/`↓` move through the results and `Enter` opens one: a note opens
 with the find bar showing your query and the matching line selected; a PDF opens with its
-matches highlighted. The query runs 200ms after you stop typing, so a ten-character query
-is one scan, not ten.
+matches highlighted. Tag queries (`#ml`, `#ml/attention`, `tag:ml`) match both inline
+`#tags` and YAML frontmatter `tags:` (including hierarchical subtags); `Ctrl` + click any
+`#tag` in a note to jump straight to that tag's search results. The query runs 200ms after
+you stop typing, so a ten-character query is one scan, not ten.
 
 ### PDF search — `Ctrl+F` with the PDF pane active
 

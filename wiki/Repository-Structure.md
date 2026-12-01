@@ -41,22 +41,25 @@ md-editor/
 | `src/state/tracker_sidecar.rs` | Portable Study Tracker sessions: `<vault>/.md-editor/study-sessions.jsonl`, written on save/delete and three-way merged with SQLite on vault open/index. |
 | `src/state/pdf_store.rs` | PDF sidecar persistence on `AppState`: document scoping (vault-scoped identity), annotations, references, text cache. |
 | `src/config.rs` | `get_sys_config` / `set_sys_config` over `settings`, and `read_startup_value` for use before `AppState` exists. |
-| `src/citations.rs` | BibTeX `.bib` parser paired with vault `.pdf`s (plus standalone PDF heuristics) for `@` inline citations. |
-| `src/daily.rs` | Daily Desk note synthesis (`daily/YYYY-MM-DD.md`): unchecked task rollover from prior daily notes and Spaced Synthesis Brief from `[!question]` / `[!claim]` callouts, plus the last study day's sessions. |
+| `src/citations.rs`, `src/citations/bibtex.rs` | BibTeX `.bib` parser paired with vault `.pdf`s using filenames and embedded PDF metadata (`PdfDocMetadata`) for `@` inline citations. |
+| `src/daily.rs`, `src/daily/schedule.rs` | Daily Desk note synthesis (`daily/YYYY-MM-DD.md`): unchecked task rollover, spaced Synthesis Brief from `[!question]`/`[!claim]` callouts and PDF highlights (`2, 4, 8, 16, 32`-day intervals), Study Log line, and `## Activity` footer. |
 | `src/math_eval.rs` | Pure-Rust recursive-descent mathematical expression evaluator (supporting LaTeX `\frac`, `\sqrt`, trig/log/constants). |
 | `src/vault.rs` | The vault API: indexing for a generation, open/save/create/delete, `read_vault_image`. |
 | `src/vault/backlinks.rs` | `search_vault`, incoming and mixed (note + PDF annotation) backlinks. |
+| `src/vault/tags.rs` | `list_vault_tags`, `files_with_tag`, and tag-query dispatch (`#tag` / `tag:...`) for `search_vault`. |
 | `src/vault/indexing.rs` | `index_vault_for_generation`: one walk, then only changed notes and PDFs re-read and re-indexed (`vault_file_meta`). |
 | `src/vault/rename.rs` | Renaming files and folders while rewriting links, search rows and PDF sidecars. |
 | `src/vault/relink.rs` | The link fixes a rename needs: wikilinks and Markdown links/images to the moved entry, and relative links out of moved notes. |
 | `src/vault/files.rs` | Path jailing (`resolve_vault_path_checked`), the atomic `write_file` / `write_bytes`, file-type checks, tree listing. Tests in `files/tests.rs`. |
 | `src/vault/graph.rs` | `get_graph_snapshot`: knowledge-graph nodes and edges. See [Knowledge Graph](Knowledge-Graph.md). |
-| `src/file_index.rs` | Wikilink parsing (`[[target\|alias]]`), resolution (exact path, then shortest matching basename), outgoing and incoming maps. |
+| `src/file_index.rs` | Wikilink parsing (`[[target\|alias]]`), resolution (exact path, then shortest matching basename), outgoing and incoming maps, and tag index (`file_tags` / `tag_files`). |
 | `src/file_index/code_spans.rs` | Byte ranges of fenced code and inline code spans, where `[[...]]` is not a link. |
+| `src/file_index/tags.rs` | Inline `#tag` and YAML frontmatter `tags:` extraction, tag validation, and hierarchical tag matching. |
 | `src/pdf.rs` | PDF data types, `compute_provisional_id`, render-scale buckets, `bind_pdfium`. |
 | `src/pdf/renderer.rs` | `PdfRenderer`, the handle the app talks to. |
 | `src/pdf/geometry.rs` | Page space → view space: the transform PDFium renders with, so text, search and link rects line up with the bitmap whatever the page's rotation or crop box. |
-| `src/pdf/worker.rs` | The PDFium worker thread: 3-document LRU cache, priority and standard queues, one handler per command (render, text, links, search, previews). |
+| `src/pdf/metadata.rs` | Extracts `/Title`, `/Author`, and 4-digit year from `/CreationDate` or `/ModDate` via PDFium (`PdfDocMetadata`). |
+| `src/pdf/worker/mod.rs`, `src/pdf/worker/search.rs` | The PDFium worker thread: 3-document LRU cache, bounded per-page `PdfPageText` cache, `(path, stamp)` metadata cache, priority and standard queues, and cached text/regex search. |
 | `src/pdf/toc.rs` | Page-text extraction and outline recovery: embedded bookmarks, printed contents pages, dot leaders. Tests in `toc/tests.rs`. |
 | `src/pdf/attachments.rs` | Files embedded in a PDF (`EmbeddedFiles`): `PdfAttachmentInfo`, listing them and reading one back by index and name. |
 | `src/pdf/toc_synth.rs` | The typographic fallback: synthesizing an outline from heading-like lines. |
@@ -116,7 +119,7 @@ md-editor/
 
 | Path | Responsibility |
 | :--- | :--- |
-| `editor_state.rs` | `EditorPane`: buffer, highlighted lines, image and math caches, autosave timing, caret reveal, retained buffers. |
+| `editor_state.rs`, `editor_state/` | `EditorPane`: buffer, highlighted lines, image and math caches, autosave timing, caret reveal, retained buffers; `latex` handles single-parse RGBA LaTeX rasterization. |
 | `vault_state.rs` | Vault root, entries, sidebar selection and expansion, backlinks. |
 | `ui_state.rs` | Modals, palette, toast queue, context menus, the split divider, panel widths, focus region, settings page, window size and scale. |
 | `search_state.rs` | Query, flags, results, memoized in-document matches. |
@@ -131,7 +134,7 @@ md-editor/
 | Path | Responsibility |
 | :--- | :--- |
 | `buffer/` | `DocBuffer` over `ropey::Rope`. `mod.rs`: state, command router, revision-based dirty tracking, line-ending preservation; `edit` (insert/delete/replace), `format` (inline wrappers, auto-pairing), `lists` (continuation, checkboxes), `movement` (grapheme-aware caret and selection), `undo` (transactions with inverse ops, run coalescing), `words` (word motion and deletion, word/line selection, block indent and outdent). |
-| `highlight.rs`, `highlight/` | `Highlighted`: incremental Markdown → `StyledLine`s (block state machine here, `inline` spans, `code` via syntect). `reference.rs` is the old highlighter kept as a test oracle; `callout` maps `> [!type]` to a colour family. |
+| `highlight.rs`, `highlight/` | `Highlighted`: incremental Markdown → `StyledLine`s (block state machine here, `rope` for zero-copy rope diffing, `decorate` for block/math/caption passes, `inline` spans, `tags` for `#tag` spans, `code` via syntect). `reference.rs` is the old highlighter kept as a test oracle; `callout` maps `> [!type]` to a colour family. |
 | `layout_tree.rs` | `HeightTree`, a Fenwick tree over line heights. |
 | `layout_cache.rs` | `LineHeightCache` keys so lines are remeasured only when needed. |
 | `renderer/mod.rs` | The `Editor` widget, `State`, `LayoutKey`, `MathRender`; `Widget` methods delegate to the modules below. |
@@ -163,8 +166,8 @@ md-editor/
 | `design/` | The design system ([MASTER](../docs/design-system/md-editor/MASTER.md)): `palette` (Dark/Light token tables), `type_scale`, `metrics` (spacing, sizes, panel widths), `motion` (panel animations, springs, reduced motion), `fonts` (bundled Inter, JetBrains Mono, Source Serif); `mod.rs` holds the runtime theme, scale and typography settings. Guardrail tests in `design/tests.rs`; `design/setting.rs` makes those settings per-thread under `cargo test`. |
 | `ui/` | Component library built only from `design` tokens: buttons, fields, menus, dialogs, toasts, panels, tab strip, status bar, tree and list rows, icons (Phosphor SVGs in `assets/icons/`). `ui/gallery.rs` renders every component in both themes at several scales; `ui/context_anchor.rs` stamps the pointer position onto context-menu messages. |
 | `pdf_notes.rs`, `search.rs` | Linked-note helpers for PDF highlights; in-note line matching, regex replacement expansion. |
-| `autocomplete.rs`, `views/completion.rs` | Completion triggers and suggestions (vault files and `#heading` anchors for `[[`, `.bib`/PDF citations for `@`, block templates for `/`), and the popup drawn under the caret. |
-| `code_runner.rs` | Fenced code block runner (`sh`, `bash`, `python`), run only on request and not sandboxed: the block runs in its own process group, which a 5s timeout kills; 64 KB output cap; idempotent `> [!output]` callout insertion. |
+| `autocomplete.rs`, `views/completion.rs` | Completion triggers and suggestions (vault files and `#heading` anchors for `[[`, `.bib`/PDF citations for `@`, vault `#tags` for `#`, block templates for `/`), and the popup drawn under the caret. |
+| `code_runner.rs` | Fenced code block runner (`sh`, `bash`, `python`, `rust`, `sqlite`), run only on request and not sandboxed: compiles/runs in its own process group, which a timeout kills (5 s run, 10 s `rustc`); 64 KB output cap; idempotent `> [!output]` callout insertion. |
 | `raster.rs` | Decoding image files for the image viewer and images in notes: raster formats by content, SVG through `resvg` at 2× density. |
 
 ---

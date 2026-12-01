@@ -598,3 +598,77 @@ fn v5_migration_backfills_unique_uids_and_is_idempotent() {
     assert_eq!(rows[0].1, expected_scope);
     assert_eq!(rows[1].1, expected_scope);
 }
+
+#[test]
+fn v6_migration_adds_tags_json_and_pdf_crop_baselines_and_is_idempotent() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE tracker_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, hours REAL NOT NULL, activity_type TEXT NOT NULL, phase TEXT NOT NULL, notes TEXT, uid TEXT, updated_at INTEGER NOT NULL DEFAULT 0, vault_scope TEXT NOT NULL DEFAULT '');
+         CREATE TABLE tracker_activity (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, text TEXT NOT NULL, time TEXT NOT NULL);
+         CREATE TABLE tracker_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE VIRTUAL TABLE file_search USING fts5(path, content);
+         CREATE TABLE pdf_documents (document_id TEXT PRIMARY KEY, vault_relative_path TEXT NOT NULL, file_size INTEGER NOT NULL, modified_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE pdf_annotations (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, page_index INTEGER NOT NULL, kind TEXT NOT NULL, color TEXT NOT NULL, selected_text TEXT NOT NULL, ranges_json TEXT NOT NULL, rects_json TEXT NOT NULL, note TEXT, linked_note_path TEXT, markdown_anchor TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE pdf_text_cache (path TEXT PRIMARY KEY, file_size INTEGER NOT NULL, modified_at INTEGER NOT NULL, content TEXT NOT NULL);
+         CREATE TABLE pdf_references (document_id TEXT PRIMARY KEY, links_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE pdf_outline (document_id TEXT PRIMARY KEY, outline_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE vault_file_meta (scope TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified_ns INTEGER NOT NULL, links_json TEXT NOT NULL, PRIMARY KEY (scope, path));
+         CREATE TABLE pdf_sidecar_sync (document_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, ids_json TEXT NOT NULL);
+         CREATE TABLE tracker_sidecar_sync (vault_scope TEXT PRIMARY KEY, content_hash TEXT NOT NULL, ids_json TEXT NOT NULL);
+         PRAGMA user_version = 5;",
+    )
+    .unwrap();
+
+    apply_migrations(&db).unwrap();
+    apply_migrations(&db).unwrap();
+
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+
+    let has_tags_json: bool = {
+        let mut stmt = db.prepare("PRAGMA table_info(vault_file_meta)").unwrap();
+        let mut rows = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
+        rows.any(|name| name.as_deref() == Ok("tags_json"))
+    };
+    assert!(has_tags_json);
+
+    let has_baselines: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pdf_crop_baselines')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(has_baselines);
+}
+
+#[test]
+fn check_or_record_crop_drift_handles_embedded_doc_and_baselines() {
+    let state = AppState::new_in_memory();
+    let full_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let other_id = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    // Embedded 16-char prefix matches current document -> no drift.
+    assert!(!state.check_or_record_crop_drift(
+        "pdf://p.pdf?page=1&crop=0,0,10,10&doc=0123456789abcdef",
+        Some("0123456789abcdef"),
+        full_id,
+    ));
+    // Embedded hash disagrees with current document -> drifted.
+    assert!(state.check_or_record_crop_drift(
+        "pdf://p.pdf?page=1&crop=0,0,10,10&doc=0123456789abcdef",
+        Some("0123456789abcdef"),
+        other_id,
+    ));
+
+    // Legacy crop without &doc=: first observation records baseline -> false.
+    let legacy_key = "pdf://p.pdf?page=1&crop=0,0,10,10";
+    assert!(!state.check_or_record_crop_drift(legacy_key, None, full_id));
+    // Same document later -> false.
+    assert!(!state.check_or_record_crop_drift(legacy_key, None, full_id));
+    // Different document later -> true!
+    assert!(state.check_or_record_crop_drift(legacy_key, None, other_id));
+}

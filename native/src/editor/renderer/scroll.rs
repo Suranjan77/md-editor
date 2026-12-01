@@ -193,7 +193,10 @@ impl<Message> Editor<'_, Message> {
             Some(ScrollExtent {
                 viewport_w: math_viewport_width(available_width),
                 content_w: math_block_width::<R>(
-                    self.math_cache.get(tex).map(|m| m.block_width),
+                    self.math_cache
+                        .get(tex)
+                        .filter(|m| m.has_block)
+                        .map(|m| m.block_width),
                     tex,
                 ),
             })

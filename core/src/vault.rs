@@ -14,6 +14,7 @@ mod graph;
 mod indexing;
 mod relink;
 mod rename;
+mod tags;
 
 use crate::types::{
     BacklinkItem, BacklinkTarget, FileEntry, GraphEdge, GraphEdgeKind, GraphNode, GraphNodeKind,
@@ -25,6 +26,7 @@ pub use files::*;
 pub use graph::*;
 pub use indexing::index_vault_for_generation;
 pub use rename::*;
+pub use tags::{files_with_tag, list_vault_tags};
 
 pub const IMAGE_EXTENSIONS: [&str; 7] = ["jpeg", "jpg", "png", "gif", "bmp", "svg", "webp"];
 const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];

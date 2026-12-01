@@ -259,7 +259,12 @@ impl MdEditor {
             width: fraction.width * page_w,
             height: fraction.height * page_h,
         };
-        let markdown = crate::pdf_notes::pdf_crop_markdown(&pdf_path, page, region);
+        let markdown = crate::pdf_notes::pdf_crop_markdown_with_doc(
+            &pdf_path,
+            page,
+            region,
+            self.pdf.document_id.as_deref(),
+        );
         // The note beside the PDF wins; else this pane's own note (shown,
         // or behind the PDF when there is only one pane).
         let other_note = self

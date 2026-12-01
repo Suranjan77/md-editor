@@ -127,11 +127,15 @@ erDiagram
 
 2. **`file_search`** — an FTS5 virtual table over `(path, content)`, holding both Markdown
    note text and extracted PDF text, for one vault at a time.
-   **`vault_file_meta`** (schema v3) — for each file whose `file_search` row is current:
-   `(scope, path, size, modified_ns, links_json)`, the vault scope being the same hash
-   `pdf_documents` ids are prefixed with, and `links_json` a note's wikilink targets as
-   written. Reopening a vault reads only files whose size or mtime differ (see Vault
-   Indexing). Rows and records are cleared together whenever another vault is opened.
+   **`vault_file_meta`** (schema v3, extended with `tags_json` in v6) — for each file whose
+   `file_search` row is current: `(scope, path, size, modified_ns, links_json, tags_json)`,
+   the vault scope being the same hash `pdf_documents` ids are prefixed with, `links_json` a
+   note's wikilink targets as written, and `tags_json` its normalized tags. Reopening a vault
+   reads only files whose size or mtime differ (or rows missing `tags_json` after upgrade; see
+   Vault Indexing). Rows and records are cleared together whenever another vault is opened.
+   **`pdf_crop_baselines`** (schema v6) — `(vault_scope, crop_key, doc_id)` baseline PDF
+   content ids for legacy `pdf://` crop citations that lack an embedded `&doc=` hash, used by
+   `AppState::check_or_record_crop_drift`.
 3. **`pdf_documents`** — known PDFs by content id, with their vault-relative path, size, and
    timestamps. When a PDF is copied or restored and its id changes, rows recorded for the
    same path *and the same size* are adopted under the new id so annotations are not orphaned.
@@ -141,7 +145,10 @@ erDiagram
    Three partial indexes support page lookups and linked-note backlinks.
 5. **`pdf_text_cache`** — extracted document text keyed by vault-relative path, invalidated
    by size and mtime, so reopening a vault does not re-run PDFium extraction. Empty results
-   are cached too, so scanned PDFs are not retried on every open.
+   are cached too, so scanned PDFs are not retried on every open. (In memory, the PDF worker
+   also caches per-page `PdfPageText` for the 3 open LRU documents across `get_page_text`,
+   `extract_text`, `get_toc`, `get_references`, and `search_text`, plus per-`(path, stamp)`
+   `PdfDocMetadata` for `@` citations in `citations.rs`.)
 6. **`pdf_references`** — the resolved cross-reference list per document, stored as
    `(RESOLVER_VERSION, links)` JSON so a resolver change transparently invalidates it.
    **`pdf_outline`** (schema v2) — the recovered outline of a bookmark-less PDF, stored as
@@ -217,9 +224,10 @@ Deliberately two-phase, so the UI thread is never blocked behind disk or PDFium 
 (`vault/indexing.rs`.)
 
 1. **Phase 1 (no locks held)** — one walk (`list_vault_entries`) gives the tree, the notes
-   and the PDFs. A note whose size and mtime (ns) match its `vault_file_meta` record is
-   not read: its recorded link targets feed `FileIndex::rebuild_from_links`. Changed and
-   new notes are read, and their links extracted (`raw_targets`).
+   and the PDFs. A note whose size and mtime (ns) match its `vault_file_meta` record (with
+   `tags_json` populated) is not read: its recorded link targets and tags feed
+   `FileIndex::rebuild_from_cached`. Changed and new notes are read, and their links and
+   tags extracted (`raw_targets`, `file_index::tags::extract_tags`).
 2. **Phase 1b (no locks held)** — every PDF's identity is resolved for annotation scoping;
    only new or changed PDFs have their text taken from `pdf_text_cache` or extracted. A
    PDF whose text could not be read gets no record, so it is retried next time (for
@@ -369,7 +377,10 @@ ORDER BY bm25(file_search, 10.0, 1.0)    -- a hit in the path outranks one in th
 LIMIT 101;
 ```
 
-Both Markdown notes and extracted PDF text are indexed into the same table. Each result
+Both Markdown notes and extracted PDF text are indexed into the same table. Tag queries
+(`#ml`, `#ml/attention`, `tag:ml`) bypass FTS5 and query `vault::files_with_tag` (exact +
+hierarchical `tag/...` matching across inline `#tags` and YAML frontmatter `tags:`),
+reporting the first matching inline `#tag` line or frontmatter `tags:` line. Each result
 carries its path, a highlighted snippet and a `line`: the 1-based line of the first match in
 a note (so opening the hit can select it), 0 for PDF text. **PDF quick notes**
 (`pdf_annotations.note`, this vault's documents only) are matched too — every term, case

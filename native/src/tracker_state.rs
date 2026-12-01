@@ -131,10 +131,12 @@ impl TrackerState {
                 if let Some(started_at) = self.started_at.take() {
                     let elapsed = started_at.elapsed();
                     let hours = (elapsed.as_secs_f32() / 3600.0).max(0.01);
+                    let date_str = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                    let day = date_str[..10].to_string();
                     let session = StudySession {
                         id: 0,
                         uid: String::new(),
-                        date: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                        date: date_str,
                         hours,
                         activity_type: "Study".to_string(),
                         phase: "Focus".to_string(),
@@ -142,6 +144,7 @@ impl TrackerState {
                         updated_at: 0,
                     };
                     if md_editor_core::tracker::save_session(state, session).is_ok() {
+                        let _ = md_editor_core::daily::update_daily_activity_footer(state, &day);
                         self.refresh_sessions(state);
                         task = toast("Study session saved");
                     }
@@ -316,6 +319,7 @@ impl TrackerState {
         };
         match self.manual_hours.trim().parse::<f32>() {
             Ok(hours) if hours.is_finite() && hours > 0.0 => {
+                let day = date.clone();
                 let session = StudySession {
                     id: 0,
                     uid: String::new(),
@@ -329,6 +333,7 @@ impl TrackerState {
                 };
                 match md_editor_core::tracker::save_session(state, session) {
                     Ok(()) => {
+                        let _ = md_editor_core::daily::update_daily_activity_footer(state, &day);
                         self.refresh_sessions(state);
                         self.manual_hours.clear();
                         self.manual_notes.clear();

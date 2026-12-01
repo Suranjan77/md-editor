@@ -333,10 +333,10 @@ pub enum EditorMessage {
         Result<(iced::widget::image::Handle, f32, f32), String>,
     ),
     /// A `pdf://…&crop=` image in the note finished rendering: its link text
-    /// and the image (handle, width, height) or why it could not be drawn.
+    /// and `(handle, width, height, drifted)` or why it could not be drawn.
     PdfCropLoaded(
         String,
-        Result<(iced::widget::image::Handle, f32, f32), String>,
+        Result<(iced::widget::image::Handle, f32, f32, bool), String>,
     ),
     /// Move the completion popup's selection by this many rows.
     CompletionMove(isize),

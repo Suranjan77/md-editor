@@ -1,4 +1,4 @@
-//! Daily Desk note creation: rolls over unfinished tasks and builds a Spaced Synthesis Brief from vault callouts.
+//! Daily Desk note creation: rolls over unfinished tasks, builds a Spaced Synthesis Brief from vault callouts and PDF highlights, and appends a daily activity footer.
 
 use std::fs;
 use std::path::Path;
@@ -10,8 +10,14 @@ use crate::vault::{
     write_file,
 };
 
+mod schedule;
 #[cfg(test)]
 mod tests;
+
+use schedule::{
+    collect_brief_history, collect_daily_activity, collect_pdf_highlight_candidates,
+    format_activity_footer, select_due_synthesis_items, upsert_activity_section,
+};
 
 const MAX_SYNTHESIS_ITEMS: usize = 5;
 const MAX_SUMMARY_CHARS: usize = 140;
@@ -24,7 +30,8 @@ pub struct DailyNoteOutcome {
 }
 
 /// Open `daily/<date>.md` if it exists, or synthesize it from the latest prior
-/// daily note's unchecked tasks and up to 5 `[!question]` / `[!claim]` callouts.
+/// daily note's unchecked tasks, up to 5 spaced `[!question]` / `[!claim]`
+/// callouts and PDF highlights, and any day's edited-note / read-PDF activity.
 pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<DailyNoteOutcome> {
     if !is_valid_iso_date(date) {
         return Err(VaultError::from(format!("Invalid daily note date: {date}")));
@@ -60,10 +67,61 @@ pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<Da
         });
     }
     write_file(&abs_path, &content)?;
+    sync_daily_search_index(state, &abs_path, &rel_path, &content)?;
 
+    Ok(DailyNoteOutcome {
+        path: rel_path,
+        created: true,
+    })
+}
+
+/// Idempotently update or append the `## Activity` footer on an existing
+/// `daily/<date>.md` note (without modifying custom notes lacking `## Notes` or `## Activity`).
+/// Returns `true` when the file on disk was updated.
+pub fn update_daily_activity_footer(state: &AppState, date: &str) -> VaultResult<bool> {
+    if !is_valid_iso_date(date) {
+        return Err(VaultError::from(format!("Invalid daily note date: {date}")));
+    }
+    let vault_root = {
+        let guard = state.vault_root.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().ok_or(VaultError::NoVault)?.clone()
+    };
+    let rel_path = format!("daily/{date}.md");
+    let abs_path = resolve_vault_path_checked(&vault_root, &rel_path)?;
+    if !abs_path.is_file() {
+        return Ok(false);
+    }
+
+    let entries = list_vault_entries(&vault_root)?;
+    let activity = collect_daily_activity(state, &vault_root, &entries, date);
+    let Some(footer) = format_activity_footer(&activity) else {
+        return Ok(false);
+    };
+
+    let existing = fs::read_to_string(&abs_path)
+        .map_err(|e| VaultError::from(format!("Failed to read {rel_path}: {e}")))?;
+    let Some(updated) = upsert_activity_section(&existing, &footer) else {
+        return Ok(false);
+    };
+    if updated == existing {
+        return Ok(false);
+    }
+
+    let _mutation = state.vault_mutation_guard()?;
+    write_file(&abs_path, &updated)?;
+    sync_daily_search_index(state, &abs_path, &rel_path, &updated)?;
+    Ok(true)
+}
+
+fn sync_daily_search_index(
+    state: &AppState,
+    abs_path: &Path,
+    rel_path: &str,
+    content: &str,
+) -> VaultResult<()> {
     {
         let mut index = state.file_index.lock().map_err(|e| e.to_string())?;
-        index.update_file(&abs_path, &content);
+        index.update_file(abs_path, content);
     }
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let _ = db.execute(
@@ -76,11 +134,7 @@ pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<Da
     ) {
         log::warn!("Failed to update search index for {rel_path}: {e}");
     }
-
-    Ok(DailyNoteOutcome {
-        path: rel_path,
-        created: true,
-    })
+    Ok(())
 }
 
 fn build_daily_note_content(
@@ -96,7 +150,11 @@ fn build_daily_note_content(
         .map(|text| extract_unchecked_tasks(&text))
         .unwrap_or_default();
 
-    let mut synthesis = collect_synthesis_callouts(vault_root, &entries);
+    let mut candidates = collect_synthesis_callouts(vault_root, &entries);
+    candidates.extend(collect_pdf_highlight_candidates(state, vault_root));
+    let history = collect_brief_history(vault_root, &entries, date);
+    let mut synthesis = select_due_synthesis_items(candidates, &history, date);
+
     if let Ok(sessions) = crate::tracker::get_sessions(state)
         && let Some(line) = last_study_day_line(&sessions, date)
     {
@@ -122,6 +180,12 @@ fn build_daily_note_content(
     }
 
     out.push_str("\n## Notes\n\n");
+
+    let activity = collect_daily_activity(state, vault_root, &entries, date);
+    if let Some(footer) = format_activity_footer(&activity) {
+        out.push_str(&footer);
+    }
+
     Ok(out)
 }
 
@@ -215,9 +279,6 @@ fn collect_synthesis_callouts(
             .unwrap_or_else(|| entry.path.clone());
         for (kind, summary) in extract_callouts(&content) {
             items.push(format!("- **{kind}** in [[{target}|{stem}]]: {summary}"));
-            if items.len() >= MAX_SYNTHESIS_ITEMS {
-                return items;
-            }
         }
     }
     items

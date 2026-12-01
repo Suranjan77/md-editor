@@ -770,10 +770,19 @@ fn renders_jump_ahead_of_queued_background_work() {
     let large = "../tests-fixtures/pdf/large-500-pages.pdf";
     let query = "no-such-text-anywhere";
 
-    // Warm the document cache, and learn how long one full-document search takes.
+    // Measure one cold 500-page search on a separate copy so `large`'s page-text
+    // cache stays cold until the concurrent threads start.
+    let tmp = TestTempDir::new();
+    let probe = tmp.path().join("probe.pdf");
+    std::fs::copy(large, &probe).unwrap();
     let started = std::time::Instant::now();
-    renderer.search_text(large, query, false, false).unwrap();
+    renderer
+        .search_text(&probe.to_string_lossy(), query, false, false)
+        .unwrap();
     let one_search = started.elapsed();
+
+    // Warm the document handle for `large` (leaving page texts uncached).
+    renderer.page_count(large).unwrap();
 
     let finished = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -783,8 +792,8 @@ fn renders_jump_ahead_of_queued_background_work() {
                 finished.lock().unwrap().push("search");
             });
         }
-        // Let all three reach the worker: one runs, two wait in the queue.
-        std::thread::sleep(one_search / 4 + std::time::Duration::from_millis(5));
+        // Let the first search begin extracting while the other two wait in the background lane.
+        std::thread::sleep(one_search / 4 + std::time::Duration::from_millis(2));
         renderer.render_page(dummy, 0, 0.5).unwrap();
         finished.lock().unwrap().push("render");
     });
@@ -809,6 +818,21 @@ fn background_lane_holds_whole_document_work_only() {
     assert!(!PdfCommand::RenderPage("a".into(), 0, 1.0, tx).is_background());
     let (tx, _rx) = std::sync::mpsc::sync_channel(1);
     assert!(!PdfCommand::PageSizes("a".into(), tx).is_background());
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    assert!(
+        PdfCommand::Attachments(super::attachments::AttachmentRequest::List("a".into(), tx))
+            .is_background()
+    );
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    assert!(
+        !PdfCommand::Attachments(super::attachments::AttachmentRequest::Bytes(
+            "a".into(),
+            0,
+            "file.bin".into(),
+            tx
+        ))
+        .is_background()
+    );
 }
 
 /// One page of "MMMMMM" in 36 pt Helvetica at user-space (60, 120) on a
@@ -1092,4 +1116,169 @@ fn embedded_files_are_listed_and_read_back_by_index_and_name() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn page_text_cache_hits_on_repeated_search_and_invalidates_on_change_or_eviction() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let pdfium = bind_pdfium().unwrap();
+    let tmp = TestTempDir::new();
+
+    let doc_a = tmp.path().join("a.pdf");
+    std::fs::copy("../tests-fixtures/pdf/dummy.pdf", &doc_a).unwrap();
+    let path_a = doc_a.to_string_lossy().to_string();
+
+    let other_paths: Vec<String> = ["b.pdf", "c.pdf", "d.pdf"]
+        .iter()
+        .map(|name| {
+            let p = tmp.path().join(name);
+            std::fs::copy("../tests-fixtures/pdf/dummy.pdf", &p).unwrap();
+            p.to_string_lossy().to_string()
+        })
+        .collect();
+
+    let (_cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let (_prio_tx, prio_rx) = std::sync::mpsc::channel();
+    let visible = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mut worker = worker::Worker::new(&pdfium, cmd_rx, prio_rx, visible);
+
+    // 1. First search extracts page 0 once.
+    let first_hits = worker.search_text(&path_a, "dummy", false, false).unwrap();
+    assert!(!first_hits.is_empty());
+    assert_eq!(worker.text_extractions, 1);
+
+    // 2. Repeated search (plain + regex) and get_page_text hit the cache with 0 new extractions.
+    let second_hits = worker.search_text(&path_a, "dummy", false, false).unwrap();
+    let regex_hits = worker
+        .search_text(&path_a, "dum[a-z]+y", true, false)
+        .unwrap();
+    let page_text = worker.get_page_text(&path_a, 0).unwrap();
+    assert_eq!(first_hits.len(), second_hits.len());
+    assert_eq!(first_hits.len(), regex_hits.len());
+    assert!(page_text.text.to_lowercase().contains("dummy"));
+    assert_eq!(worker.text_extractions, 1);
+
+    // 3. Evicting `a.pdf` by opening 3 more documents removes its cached page texts too.
+    for other in &other_paths {
+        worker.get_page_text(other, 0).unwrap();
+    }
+    assert!(!worker.page_texts.contains_key(&path_a));
+    assert_eq!(worker.page_texts.len(), worker::DOC_CACHE_CAPACITY);
+
+    // Re-opening `a.pdf` re-extracts page 0.
+    worker.get_page_text(&path_a, 0).unwrap();
+    let before_replace = worker.text_extractions;
+
+    // 4. Replacing `a.pdf` on disk invalidates the cached page texts.
+    std::fs::copy("../tests-fixtures/pdf/large-500-pages.pdf", &doc_a).unwrap();
+    let new_page_count = worker.page_count(&path_a).unwrap();
+    assert_eq!(new_page_count, 500);
+    assert!(!worker.page_texts.contains_key(&path_a));
+    let _ = worker.get_page_text(&path_a, 0).unwrap();
+    assert_eq!(worker.text_extractions, before_replace + 1);
+}
+
+fn write_pdf_with_info(
+    path: &Path,
+    title: Option<&str>,
+    author: Option<&str>,
+    creation_date: Option<&str>,
+) {
+    fn escape_pdf_str(s: &str) -> String {
+        s.replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)")
+    }
+
+    let mut info_fields = Vec::new();
+    if let Some(t) = title {
+        info_fields.push(format!("/Title ({})", escape_pdf_str(t)));
+    }
+    if let Some(a) = author {
+        info_fields.push(format!("/Author ({})", escape_pdf_str(a)));
+    }
+    if let Some(d) = creation_date {
+        info_fields.push(format!("/CreationDate ({})", escape_pdf_str(d)));
+    }
+    let info_dict = format!("<< {} >>", info_fields.join(" "));
+
+    let objects = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".to_string(),
+        format!("4 0 obj\n{info_dict}\nendobj\n"),
+    ];
+
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for obj in &objects {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(obj.as_bytes());
+    }
+    let xref_offset = bytes.len();
+    bytes.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for off in offsets {
+        bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size 5 /Root 1 0 R /Info 4 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn document_metadata_reads_info_tags_ignores_junk_and_caches_per_stamp() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let pdfium = bind_pdfium().unwrap();
+    let tmp = TestTempDir::new();
+    let path = tmp.path().join("paper123.pdf");
+    write_pdf_with_info(
+        &path,
+        Some("Attention Is All You Need"),
+        Some("Ashish Vaswani, Noam Shazeer"),
+        Some("D:20170612000000Z"),
+    );
+    let path_str = path.to_string_lossy().to_string();
+
+    let (_cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let (_prio_tx, prio_rx) = std::sync::mpsc::channel();
+    let visible = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mut worker = worker::Worker::new(&pdfium, cmd_rx, prio_rx, visible);
+
+    let meta = worker.document_metadata(&path_str).unwrap();
+    assert_eq!(
+        meta,
+        PdfDocMetadata {
+            title: Some("Attention Is All You Need".to_string()),
+            author: Some("Ashish Vaswani, Noam Shazeer".to_string()),
+            year: Some("2017".to_string()),
+        }
+    );
+    assert_eq!(worker.metadata_loads, 1);
+
+    // Repeated query with unchanged file hits metadata cache.
+    let cached = worker.document_metadata(&path_str).unwrap();
+    assert_eq!(cached, meta);
+    assert_eq!(worker.metadata_loads, 1);
+
+    // Replacing the PDF on disk invalidates the cache, and junk titles like "untitled" or "*.pdf" are ignored.
+    write_pdf_with_info(
+        &path,
+        Some("untitled"),
+        Some("Unknown"),
+        Some("D:20240101120000Z"),
+    );
+    let updated = worker.document_metadata(&path_str).unwrap();
+    assert_eq!(worker.metadata_loads, 2);
+    assert_eq!(updated.title, None);
+    assert_eq!(updated.author, None);
+    assert_eq!(updated.year.as_deref(), Some("2024"));
+
+    // Public PdfRenderer::document_metadata works end-to-end as well.
+    let renderer = PdfRenderer::new().unwrap();
+    let via_renderer = renderer.document_metadata(&path_str).unwrap();
+    assert_eq!(via_renderer, updated);
 }

@@ -112,7 +112,7 @@ impl<Message> Editor<'_, Message> {
                 }
                 ItemKind::Math { width, height } => {
                     let tex = math_source(&line.spans[item.span_idx]);
-                    if let Some(math) = self.math_cache.get(tex) {
+                    if let Some(math) = self.math_cache.get(tex).filter(|m| m.has_inline) {
                         let top = row.y + flow.axis(item.row) - height / 2.0;
                         self.paint_math_bitmap(
                             renderer,
@@ -177,16 +177,26 @@ impl<Message> Editor<'_, Message> {
         let (draw_w, draw_h) = (image_box.width, image_box.height);
         let draw_x = frame.bounds.x + image_box.x;
 
+        let crop_rect = Rectangle {
+            x: draw_x,
+            y: row.y + IMAGE_TOP,
+            width: draw_w,
+            height: draw_h,
+        };
+
         renderer.draw_image(
             iced::advanced::image::Image::new(handle.clone()),
-            Rectangle {
-                x: draw_x,
-                y: row.y + IMAGE_TOP,
-                width: draw_w,
-                height: draw_h,
-            },
+            crop_rect,
             frame.viewport,
         );
+
+        if span
+            .image_path
+            .as_ref()
+            .is_some_and(|p| self.drifted_crops.contains(p))
+        {
+            self.paint_crop_drift_badge(renderer, frame.viewport, crop_rect);
+        }
 
         let caption = format!(
             "Figure {}: {}",
@@ -204,6 +214,67 @@ impl<Message> Editor<'_, Message> {
             );
     }
 
+    fn paint_crop_drift_badge<R: Paint>(
+        &self,
+        renderer: &mut R,
+        viewport: Rectangle,
+        crop_rect: Rectangle,
+    ) {
+        let overlay_clip = clip_viewport(viewport, crop_rect);
+        if overlay_clip.width <= 0.0 || overlay_clip.height <= 0.0 {
+            return;
+        }
+        renderer.with_layer(overlay_clip, |renderer| {
+            let t = crate::design::tokens();
+            fill(
+                renderer,
+                crop_rect,
+                Border {
+                    color: t.status_warning,
+                    width: 2.0,
+                    radius: 4.0.into(),
+                },
+                Color::TRANSPARENT,
+            );
+            let label = "PDF changed";
+            let badge_size = 11.0;
+            let pad_x = 7.0;
+            let pad_y = 3.0;
+            let text_w = measure_width::<R>(label, badge_size, bold_font());
+            let badge_w = text_w + 2.0 * pad_x;
+            let badge_h = badge_size * LINE_BOX_FACTOR + 2.0 * pad_y;
+            let inset = 6.0;
+            let badge_rect = Rectangle {
+                x: (crop_rect.x + crop_rect.width - badge_w - inset).max(crop_rect.x + 2.0),
+                y: crop_rect.y + inset,
+                width: badge_w,
+                height: badge_h,
+            };
+            fill(
+                renderer,
+                badge_rect,
+                Border {
+                    color: t.status_warning,
+                    width: 1.0,
+                    radius: (badge_h / 2.0).into(),
+                },
+                t.bg_popover,
+            );
+            TextRun::new(
+                label,
+                badge_size,
+                Size::new(text_w + 2.0, badge_size * LINE_BOX_FACTOR),
+            )
+            .font(bold_font())
+            .draw(
+                renderer,
+                Point::new(badge_rect.x + pad_x, self.snap_px(badge_rect.y + pad_y)),
+                t.status_warning,
+                overlay_clip,
+            );
+        });
+    }
+
     /// Block math that isn't being edited: the rendered equation, or its TeX
     /// source until it has rendered.
     pub(super) fn paint_block_math<R: Paint>(
@@ -219,7 +290,7 @@ impl<Message> Editor<'_, Message> {
                 continue;
             }
             counters.equations += 1;
-            match self.math_cache.get(tex) {
+            match self.math_cache.get(tex).filter(|m| m.has_block) {
                 Some(math) => self.paint_rendered_block_math(renderer, frame, row, math, counters),
                 None => self.paint_math_source(renderer, frame, row, tex, counters),
             }

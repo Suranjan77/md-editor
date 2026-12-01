@@ -1,15 +1,16 @@
 //! Indexing a vault on open: one walk, then only the notes and PDFs whose size or modification time changed are read and re-indexed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 
 /// What the index knew about a file last time: size, modification time (ns)
-/// and, for a note, its wikilink targets as written.
+/// and, for a note, its wikilink targets and tags (`None` before v6 migration).
 struct Known {
     size: i64,
     modified_ns: i64,
     links: Vec<String>,
+    tags: Option<BTreeSet<String>>,
 }
 
 /// A file read this time, whose search row and record are (re)written.
@@ -20,6 +21,7 @@ struct Changed {
     size: i64,
     modified_ns: i64,
     links: Vec<String>,
+    tags: BTreeSet<String>,
 }
 
 /// Build and publish an index only if `generation` is still the requested vault.
@@ -46,39 +48,44 @@ pub fn index_vault_for_generation(
 
     let mut changed: Vec<Changed> = Vec::new();
     let mut on_disk: Vec<String> = Vec::new();
-    let mut for_graph: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut for_graph: Vec<(PathBuf, Vec<String>, BTreeSet<String>)> = Vec::new();
     for entry in entries.iter().filter(|e| !e.is_dir) {
         let abs = root.join(&entry.path);
         if !is_markdown_path(&abs) {
             continue;
         }
         let (size, modified_ns) = size_and_mtime_ns(&abs);
-        let unchanged = known
-            .get(&entry.path)
-            .filter(|k| !fresh && k.size == size && k.modified_ns == modified_ns);
-        let links = match unchanged {
-            Some(k) => k.links.clone(),
+        let unchanged = known.get(&entry.path).and_then(|k| {
+            (!fresh && k.size == size && k.modified_ns == modified_ns)
+                .then_some(k.tags.as_ref())
+                .flatten()
+                .map(|tags| (k.links.clone(), tags.clone()))
+        });
+        let (links, tags) = match unchanged {
+            Some(pair) => pair,
             None => {
                 let Ok(content) = read_file(&abs) else {
                     continue;
                 };
                 let links = crate::file_index::raw_targets(&content);
+                let tags = crate::file_index::tags::extract_tags(&content);
                 changed.push(Changed {
                     rel_path: entry.path.clone(),
                     content: Some(content),
                     size,
                     modified_ns,
                     links: links.clone(),
+                    tags: tags.clone(),
                 });
-                links
+                (links, tags)
             }
         };
         on_disk.push(entry.path.clone());
-        for_graph.push((abs, links));
+        for_graph.push((abs, links, tags));
     }
     let notes = for_graph.len();
     let mut index = FileIndex::new(root.clone());
-    index.rebuild_from_links(for_graph);
+    index.rebuild_from_cached(for_graph);
 
     let pdfs = collect_vault_pdfs(state, &root, &entries, &known, fresh, &mut changed);
     on_disk.extend(pdfs.iter().map(|(_, rel, _, _)| rel.clone()));
@@ -136,17 +143,25 @@ fn load_known(state: &AppState, scope: &str) -> VaultResult<(HashMap<String, Kno
         )
         .map_err(|e| e.to_string())?;
     let mut stmt = db
-        .prepare("SELECT path, size, modified_ns, links_json FROM vault_file_meta WHERE scope = ?1")
+        .prepare(
+            "SELECT path, size, modified_ns, links_json, tags_json
+             FROM vault_file_meta WHERE scope = ?1",
+        )
         .map_err(|e| e.to_string())?;
     let known: HashMap<String, Known> = stmt
         .query_map(rusqlite::params![scope], |row| {
             let links_json: String = row.get(3)?;
+            let tags_json: Option<String> = row.get(4)?;
+            let tags = tags_json
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .map(|vec| vec.into_iter().collect());
             Ok((
                 row.get::<_, String>(0)?,
                 Known {
                     size: row.get(1)?,
                     modified_ns: row.get(2)?,
                     links: serde_json::from_str(&links_json).unwrap_or_default(),
+                    tags,
                 },
             ))
         })
@@ -197,15 +212,17 @@ fn publish_search(
             continue;
         }
         let links_json = serde_json::to_string(&file.links).unwrap_or_else(|_| "[]".into());
+        let tags_json = serde_json::to_string(&file.tags).unwrap_or_else(|_| "[]".into());
         run(
-            "INSERT OR REPLACE INTO vault_file_meta (scope, path, size, modified_ns, links_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO vault_file_meta (scope, path, size, modified_ns, links_json, tags_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             &[
                 &scope,
                 &file.rel_path,
                 &file.size,
                 &file.modified_ns,
                 &links_json,
+                &tags_json,
             ],
         )?;
     }
@@ -272,6 +289,7 @@ fn collect_vault_pdfs(
             size,
             modified_ns,
             links: Vec::new(),
+            tags: BTreeSet::new(),
         });
     }
     pdf_documents
@@ -289,4 +307,9 @@ fn size_and_mtime_ns(path: &Path) -> (i64, i64) {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos() as i64);
     (meta.len() as i64, modified)
+}
+
+#[cfg(test)]
+pub(super) fn size_and_mtime_ns_for_test(path: &Path) -> (i64, i64) {
+    size_and_mtime_ns(path)
 }

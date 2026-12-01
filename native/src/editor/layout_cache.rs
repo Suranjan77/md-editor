@@ -1,6 +1,6 @@
 //! Per-line height cache keys, so a line is remeasured only when something that affects it changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use crate::editor::highlight::StyledLine;
@@ -45,6 +45,7 @@ pub fn resource_hash(
     line: &StyledLine,
     image_cache: &HashMap<String, (iced::widget::image::Handle, f32, f32)>,
     math_cache: &HashMap<String, crate::editor::renderer::MathRender>,
+    drifted_crops: &HashSet<String>,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for span in &line.spans {
@@ -54,6 +55,7 @@ pub fn resource_hash(
                 .get(path)
                 .map(|(_, w, h)| (w.to_bits(), h.to_bits()))
                 .hash(&mut hasher);
+            drifted_crops.contains(path).hash(&mut hasher);
         }
         if span.is_math || line.is_math_block {
             let tex = span.visible_text(false).trim_matches('$').trim();
@@ -62,6 +64,8 @@ pub fn resource_hash(
                 .get(tex)
                 .map(|m| {
                     (
+                        m.has_inline,
+                        m.has_block,
                         m.width.to_bits(),
                         m.height.to_bits(),
                         m.block_width.to_bits(),

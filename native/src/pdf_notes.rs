@@ -11,6 +11,8 @@ pub struct PdfLink {
     pub annotation: Option<String>,
     /// A region of `page`, in points from the page's top-left corner.
     pub crop: Option<PageRegion>,
+    /// Leading characters of the PDF's content identity when the link was created.
+    pub doc: Option<String>,
 }
 
 pub fn parse_pdf_link(url: &str) -> PdfLink {
@@ -21,6 +23,7 @@ pub fn parse_pdf_link(url: &str) -> PdfLink {
         page: None,
         annotation: None,
         crop: None,
+        doc: None,
     };
     for pair in query.split('&') {
         let Some((key, value)) = pair.split_once('=') else {
@@ -30,6 +33,7 @@ pub fn parse_pdf_link(url: &str) -> PdfLink {
             "page" => link.page = value.parse().ok(),
             "annotation" => link.annotation = Some(value.to_string()),
             "crop" => link.crop = parse_crop(value),
+            "doc" => link.doc = (!value.is_empty()).then(|| value.to_string()),
             _ => {}
         }
     }
@@ -57,7 +61,19 @@ fn parse_crop(value: &str) -> Option<PageRegion> {
 
 /// The Markdown that shows `region` of page `page_index` (0-based) of
 /// `pdf_path` inline in a note, rendered live from the PDF.
+#[cfg(test)]
 pub fn pdf_crop_markdown(pdf_path: &str, page_index: u16, region: PageRegion) -> String {
+    pdf_crop_markdown_with_doc(pdf_path, page_index, region, None)
+}
+
+/// Format a `pdf://` crop image link, stamping `&doc=<hash16>` when `doc_id`
+/// is known so later edits to the underlying PDF can surface a drift badge.
+pub fn pdf_crop_markdown_with_doc(
+    pdf_path: &str,
+    page_index: u16,
+    region: PageRegion,
+    doc_id: Option<&str>,
+) -> String {
     let name = std::path::Path::new(pdf_path)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -66,8 +82,16 @@ pub fn pdf_crop_markdown(pdf_path: &str, page_index: u16, region: PageRegion) ->
         .chars()
         .filter(|c| !matches!(c, '[' | ']'))
         .collect();
+    let doc_suffix = doc_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| {
+            let short: String = id.chars().take(16).collect();
+            format!("&doc={short}")
+        })
+        .unwrap_or_default();
     format!(
-        "![{alt}](pdf://{}?page={}&crop={:.0},{:.0},{:.0},{:.0})",
+        "![{alt}](pdf://{}?page={}&crop={:.0},{:.0},{:.0},{:.0}{doc_suffix})",
         encode_pdf_link_target(pdf_path),
         page_index + 1,
         region.x,
@@ -360,8 +384,31 @@ mod tests {
         }
         let highlight = parse_pdf_link("pdf://papers/p.pdf?page=2&annotation=abc");
         assert_eq!(
-            (highlight.page, highlight.annotation.as_deref()),
-            (Some(2), Some("abc"))
+            (
+                highlight.page,
+                highlight.annotation.as_deref(),
+                highlight.doc
+            ),
+            (Some(2), Some("abc"), None)
         );
+    }
+
+    #[test]
+    fn crop_markdown_with_doc_stamps_16_char_doc_prefix() {
+        let region = PageRegion {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        let md =
+            pdf_crop_markdown_with_doc("papers/p.pdf", 0, region, Some("0123456789abcdef999999"));
+        assert!(md.ends_with("&doc=0123456789abcdef)"), "{md}");
+        let dest = md
+            .split_once("](")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .unwrap();
+        let link = parse_pdf_link(dest);
+        assert_eq!(link.doc.as_deref(), Some("0123456789abcdef"));
     }
 }

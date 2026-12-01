@@ -1,7 +1,8 @@
-//! Fenced code block execution on request (`Run Code Block`): `sh` or `python3`, in the note's folder, with a 5 s timeout and capped output. Not sandboxed: code runs with the user's rights.
+//! Fenced code block execution on request (`Run Code Block`): `sh`, `python3`, `rust`, or `sqlite`, in the note's folder, with a 5 s execution timeout and capped output. Not sandboxed: code runs with the user's rights.
 
+use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ mod tests;
 
 const OUTPUT_MAX_BYTES: usize = 64 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(5);
+const RUST_COMPILE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A closed fenced code block enclosing the editor cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct RunOutput {
 pub fn is_supported_language(lang: &str) -> bool {
     matches!(
         lang.trim().to_ascii_lowercase().as_str(),
-        "sh" | "bash" | "python" | "py" | "python3"
+        "sh" | "bash" | "python" | "py" | "python3" | "rust" | "rs" | "sqlite" | "sqlite3" | "sql"
     )
 }
 
@@ -111,25 +113,111 @@ fn find_existing_output(lines: &[&str], after_close: usize) -> Option<(usize, us
     Some((start, end))
 }
 
-/// Execute `code` for `lang` inside `cwd` with a strict 5s timeout and 64 KB
-/// per-stream capture limit.
+/// Execute `code` for `lang` inside `cwd` with a strict 5s execution timeout
+/// and 64 KB per-stream capture limit.
 pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
-    let program = match lang.trim().to_ascii_lowercase().as_str() {
-        "sh" | "bash" => "sh",
-        "python" | "py" | "python3" => "python3",
-        other => {
-            return Err(format!(
-                "Unsupported code block language '{other}' (supported: sh, bash, python)"
-            ));
-        }
-    };
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "sh" | "bash" => run_inline_script("sh", code, cwd),
+        "python" | "py" | "python3" => run_inline_script("python3", code, cwd),
+        "rust" | "rs" => run_rust_block(code, cwd),
+        "sqlite" | "sqlite3" | "sql" => run_sqlite_block(code, cwd),
+        other => Err(format!(
+            "Unsupported code block language '{other}' (supported: sh, bash, python, rust, sqlite)"
+        )),
+    }
+}
 
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("{prefix}_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create temporary runner directory: {e}"))?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_inline_script(program: &str, code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
     let mut cmd = Command::new(program);
-    cmd.arg("-c")
-        .arg(code)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.arg("-c").arg(code).stdin(Stdio::null());
+    run_child_with_timeout(cmd, program, cwd, EXEC_TIMEOUT)
+}
+
+fn run_rust_block(code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
+    let temp = TempDirGuard::new("md_code_rust")?;
+    let source_path = temp.path().join("main.rs");
+    let bin_path = temp.path().join("runner");
+    let source = if has_main_fn(code) {
+        code.to_string()
+    } else {
+        format!("fn main() {{\n{code}\n}}\n")
+    };
+    std::fs::write(&source_path, source)
+        .map_err(|e| format!("Failed to write Rust temporary source: {e}"))?;
+
+    let mut compile = Command::new("rustc");
+    compile
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .stdin(Stdio::null());
+    let compile_out = run_child_with_timeout(compile, "rustc", cwd, RUST_COMPILE_TIMEOUT)?;
+    if compile_out.status_code != Some(0) {
+        return Ok(compile_out);
+    }
+
+    let mut run = Command::new(&bin_path);
+    run.stdin(Stdio::null());
+    run_child_with_timeout(run, "rust runner", cwd, EXEC_TIMEOUT)
+}
+
+fn has_main_fn(code: &str) -> bool {
+    let mut prev_was_fn = false;
+    for token in code.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if token.is_empty() {
+            continue;
+        }
+        if prev_was_fn && token == "main" {
+            return true;
+        }
+        prev_was_fn = token == "fn";
+    }
+    false
+}
+
+fn run_sqlite_block(code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
+    let temp = TempDirGuard::new("md_code_sqlite")?;
+    let sql_path = temp.path().join("query.sql");
+    std::fs::write(&sql_path, code)
+        .map_err(|e| format!("Failed to write SQLite temporary script: {e}"))?;
+    let sql_file =
+        File::open(&sql_path).map_err(|e| format!("Failed to open SQLite script: {e}"))?;
+
+    let mut cmd = Command::new("sqlite3");
+    cmd.arg("-batch")
+        .arg(":memory:")
+        .stdin(Stdio::from(sql_file));
+    run_child_with_timeout(cmd, "sqlite3", cwd, EXEC_TIMEOUT)
+}
+
+fn run_child_with_timeout(
+    mut cmd: Command,
+    program: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<RunOutput, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = cwd
         && dir.is_dir()
     {
@@ -153,11 +241,11 @@ pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<R
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {
-                if started.elapsed() >= EXEC_TIMEOUT {
+                if started.elapsed() >= timeout {
                     kill_process_group(&child);
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err("Timed out after 5s".to_string());
+                    break Err(format!("Timed out after {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }

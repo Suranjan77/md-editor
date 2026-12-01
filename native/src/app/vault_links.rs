@@ -12,6 +12,10 @@ impl MdEditor {
         self.ui.settings_visible = false;
         self.ui.context_menu = None;
 
+        if let Some(tag) = path.strip_prefix("tag:") {
+            return self.open_tag_search(tag);
+        }
+
         if let Some(url_str) = path.strip_prefix("pdf://") {
             return self.open_pdf_protocol_link(url_str);
         }
@@ -30,6 +34,29 @@ impl MdEditor {
         let resolved_path = self.resolve_internal_link_path(&path);
         self.vault.selected_path = Some(resolved_path.clone());
         self.open_vault_entry_by_kind(&resolved_path)
+    }
+
+    fn open_tag_search(&mut self, raw_tag: &str) -> Task<Message> {
+        let tag = raw_tag.trim().trim_start_matches('#');
+        self.search.visible = true;
+        self.search.regex = false;
+        self.search.global_selected = 0;
+        self.search.query = format!("#{tag}");
+        self.search.match_index = None;
+        self.search.pending_query_at = None;
+        self.search.pdf_error = None;
+        self.search.pdf_results.clear();
+        self.search.pdf_indices_by_page.clear();
+        if !tag.is_empty()
+            && let Ok(res) = md_editor_core::vault::search_vault(&self.state, &self.search.query)
+        {
+            self.search.results = res.items;
+            self.search.results_truncated = res.truncated;
+        } else {
+            self.search.results.clear();
+            self.search.results_truncated = false;
+        }
+        focus_global_search_input()
     }
 
     fn open_pdf_protocol_link(&mut self, url_str: &str) -> Task<Message> {

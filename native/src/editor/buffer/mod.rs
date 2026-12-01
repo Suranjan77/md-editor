@@ -249,6 +249,10 @@ impl DocBuffer {
         self.rope.to_string()
     }
 
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
     /// The document's lines without their line breaks, borrowed from the
     /// rope where a line sits in one chunk.
     pub fn lines(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {

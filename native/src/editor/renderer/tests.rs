@@ -1177,3 +1177,42 @@ fn ctrl_click_on_a_pdf_crop_opens_its_link_but_not_on_a_plain_image() {
         "a plain image is not a link: {messages:?}"
     );
 }
+
+#[test]
+fn drifted_pdf_crop_paints_amber_border_and_badge_while_fresh_crop_does_not() {
+    let drifted = "pdf://papers/p.pdf?page=2&crop=0,0,150,75&doc=0123456789abcdef";
+    let fresh = "pdf://papers/q.pdf?page=1&crop=0,0,150,75&doc=fedcba9876543210";
+    let doc = format!("![drifted]({drifted})\n\n![fresh]({fresh})");
+    let mut view = View::new(&doc, 800.0);
+    let handle = iced::widget::image::Handle::from_rgba(2, 2, vec![7; 16]);
+    view.images
+        .insert(drifted.to_string(), (handle.clone(), 240.0, 120.0));
+    view.images
+        .insert(fresh.to_string(), (handle, 240.0, 120.0));
+    view.drifted_crops.insert(drifted.to_string());
+
+    let calls = view.draw();
+    let badge_texts: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Text { content, .. } if content == "PDF changed" => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        badge_texts.len(),
+        1,
+        "only the drifted crop shows the badge"
+    );
+
+    let warning_color = format!("{:?}", crate::design::tokens().status_warning);
+    let warning_quads: Vec<_> = calls
+        .iter()
+        .filter(|call| matches!(call, Call::Quad { raw, .. } if raw.contains(&warning_color)))
+        .collect();
+    assert_eq!(
+        warning_quads.len(),
+        2,
+        "drifted crop draws amber border quad and badge pill quad: {warning_quads:?}"
+    );
+}

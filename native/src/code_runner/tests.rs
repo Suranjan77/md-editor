@@ -66,7 +66,53 @@ fn runs_shell_captures_stdout_and_nonzero_status() {
     assert!(formatted.starts_with("> [!output] Exit 3\n"));
     assert!(formatted.contains("> [stderr]\n> oops"));
 
-    assert!(run_fence_command("rust", "fn main() {}", None).is_err());
+    assert!(run_fence_command("cobol", "DISPLAY 'NO'", None).is_err());
+    assert!(!is_supported_language("cobol"));
+    assert!(is_supported_language("rust"));
+    assert!(is_supported_language("sqlite"));
+}
+
+#[test]
+fn runs_rust_bare_statements_full_main_and_captures_compile_errors() {
+    let bare =
+        run_fence_command("rust", "let x = 6 * 7;\nprintln!(\"answer={x}\");", None).unwrap();
+    assert_eq!(bare.status_code, Some(0), "stderr: {}", bare.stderr);
+    assert_eq!(bare.stdout.trim(), "answer=42");
+
+    let full = run_fence_command(
+        "rs",
+        "fn helper() -> &'static str { \"ok\" }\nfn main() { println!(\"{}\", helper()); }",
+        None,
+    )
+    .unwrap();
+    assert_eq!(full.status_code, Some(0), "stderr: {}", full.stderr);
+    assert_eq!(full.stdout.trim(), "ok");
+
+    let compile_err = run_fence_command("rust", "let x: i32 = \"bad\";", None).unwrap();
+    assert_ne!(compile_err.status_code, Some(0));
+    assert!(
+        compile_err.stderr.contains("error"),
+        "expected rustc diagnostic: {}",
+        compile_err.stderr
+    );
+    let formatted = format_output_callout(&compile_err);
+    assert!(formatted.starts_with("> [!output] Exit "), "{formatted}");
+}
+
+#[test]
+fn runs_sqlite_queries_in_memory() {
+    let sql = concat!(
+        "CREATE TABLE papers(id INTEGER PRIMARY KEY, title TEXT);\n",
+        "INSERT INTO papers(title) VALUES ('Attention'), ('FlashAttention');\n",
+        "SELECT id || ':' || title FROM papers ORDER BY id;\n",
+    );
+    let out = run_fence_command("sqlite", sql, None).unwrap();
+    assert_eq!(out.status_code, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout.trim(), "1:Attention\n2:FlashAttention");
+
+    let bad = run_fence_command("sqlite3", "SELECT * FROM missing_table;", None).unwrap();
+    assert_ne!(bad.status_code, Some(0));
+    assert!(!bad.stderr.trim().is_empty());
 }
 
 #[test]

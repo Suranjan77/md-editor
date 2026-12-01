@@ -320,6 +320,11 @@ impl MdEditor {
 
     pub(super) fn clear_pdf_pane(&mut self) {
         self.pdf.active_path = None;
+        self.pdf.current_page = 0;
+        self.pdf.total_pages = 0;
+        self.pdf.scroll_y = 0.0;
+        self.pdf.programmatic_scroll = false;
+        self.pdf.toc_target_page = None;
         self.pdf.pages.clear();
         self.pdf.dimensions.clear();
         self.pdf.page_sizes.clear();
@@ -363,7 +368,8 @@ impl MdEditor {
             {
                 self.pdf.initial_target_page = (page > 0).then_some(page);
             }
-            let task = self.open_pdf(path);
+            let restoring_scroll = !fit_to_width && scroll_y > 0.0;
+            let task = self.open_pdf_with_scroll(path, !restoring_scroll);
             self.pdf.fit_fills_pane = fit_to_width && fit_fills_pane;
             if !fit_to_width {
                 self.pdf.fit_to_width = false;

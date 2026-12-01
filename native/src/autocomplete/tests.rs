@@ -42,6 +42,44 @@ fn detects_an_open_wikilink_and_a_slash_at_line_start() {
     assert_eq!(detect("a /tab"), None, "slash mid-line");
     assert_eq!(detect("/tab le"), None, "space ends the command");
     assert_eq!(detect("https://x"), None);
+
+    // Inline #tag completion (heading-safe at column 0 / indented start).
+    assert_eq!(detect("#"), None, "bare # at line start could be a heading");
+    assert_eq!(detect("  #"), None, "indented # could be a heading");
+    assert_eq!(detect("# "), None, "heading prefix");
+    assert_eq!(detect("#123"), None, "numeric hash");
+    assert_eq!(detect("http://x#frag"), None, "URL fragment");
+    assert_eq!(
+        detect("#m"),
+        Some((CompletionKind::Tag, 0, "m".to_string()))
+    );
+    assert_eq!(
+        detect("see #"),
+        Some((CompletionKind::Tag, 4, String::new()))
+    );
+    assert_eq!(
+        detect("(#ml/att"),
+        Some((CompletionKind::Tag, 1, "ml/att".to_string()))
+    );
+}
+
+#[test]
+fn tag_items_format_hash_prefix_and_counts() {
+    let tags = vec![
+        ("ml".to_string(), 3),
+        ("ml/attention".to_string(), 1),
+        ("todo".to_string(), 2),
+    ];
+    let all = tag_items(&tags, "");
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].label, "#ml");
+    assert_eq!(all[0].insert, "#ml");
+    assert_eq!(all[0].detail.as_deref(), Some("3 notes"));
+    assert_eq!(all[1].detail.as_deref(), Some("1 note"));
+
+    let filtered = tag_items(&tags, "att");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].label, "#ml/attention");
 }
 
 #[test]

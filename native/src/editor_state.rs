@@ -16,12 +16,15 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::widget::image::Handle;
-use image::GenericImageView;
 
 use crate::editor::buffer::DocBuffer;
 use crate::editor::highlight::Highlighted;
 use crate::messages::{EditorMessage, Message};
 use crate::views;
+
+mod latex;
+#[cfg(test)]
+pub(crate) use latex::render_latex_task;
 
 /// Idle time after the last edit before the document is written to disk.
 /// Short enough that the unsaved window is never meaningful, long enough that
@@ -76,14 +79,20 @@ pub struct EditorPane {
     /// The same for `pdf://…&crop=` images, by link text.
     pending_crops: std::collections::HashSet<String>,
     failed_crops: std::collections::HashSet<String>,
+    /// `pdf://…&crop=` link texts whose underlying PDF changed since creation/baseline.
+    pub drifted_crops: std::collections::HashSet<String>,
     /// Images (by link text) whose file changed: decoded again, shown as they
     /// were until the new picture arrives, so a note does not flicker while a
     /// sketch it shows autosaves.
     stale_images: std::collections::HashSet<String>,
     pub math_cache: HashMap<String, crate::editor::renderer::MathRender>,
-    /// TeX being rendered, and TeX that failed to parse: rendered once, not
-    /// once per keystroke or per repeat in the note.
-    pending_math: std::collections::HashSet<String>,
+    /// Bumped whenever `math_cache` changes, so upgrading an inline-only or
+    /// block-only render in place invalidates layout even when `len()` stays
+    /// unchanged.
+    math_revision: u64,
+    /// TeX being rendered (by style), and TeX that failed to parse: rendered
+    /// once per needed style, not once per keystroke or per repeat in the note.
+    pending_math: HashMap<String, latex::MathStyleRequest>,
     failed_math: std::collections::HashSet<String>,
     /// Display scale the current math_cache contents were rasterized for.
     math_scale_factor: f32,
@@ -129,8 +138,10 @@ impl EditorPane {
             failed_images: Default::default(),
             pending_crops: Default::default(),
             failed_crops: Default::default(),
+            drifted_crops: Default::default(),
             stale_images: Default::default(),
             math_cache: HashMap::new(),
+            math_revision: 0,
             pending_math: Default::default(),
             failed_math: Default::default(),
             math_scale_factor: 1.0,
@@ -156,6 +167,7 @@ impl EditorPane {
             self.image_cache.len(),
             self.images_revision,
             self.math_cache.len(),
+            self.math_revision,
             self.math_scale_factor.to_bits(),
             crate::design::theme_revision(),
         )
@@ -275,10 +287,9 @@ impl EditorPane {
 
     /// Bring highlighting in step with the buffer. Only the lines an edit can
     /// have affected are re-highlighted, and it happens synchronously, so the
-    /// lines on screen always match the text.
-    pub fn refresh_highlighting(&mut self) {
-        let text = self.buffer.text();
-        self.highlight.update(&text);
+    /// lines on screen always match the text. Returns the re-highlighted range.
+    pub fn refresh_highlighting(&mut self) -> std::ops::Range<usize> {
+        self.highlight.update_rope(self.buffer.rope())
     }
 
     /// Handle messages that mutate only this pane's own state: caching a
@@ -297,19 +308,36 @@ impl EditorPane {
                 {
                     match res {
                         Ok(render) => {
-                            self.math_cache.insert(tex.clone(), render);
+                            if let Some(pending) = self.pending_math.get_mut(&tex) {
+                                if render.has_inline {
+                                    pending.inline = false;
+                                }
+                                if render.has_block {
+                                    pending.block = false;
+                                }
+                                if !pending.inline && !pending.block {
+                                    self.pending_math.remove(&tex);
+                                }
+                            }
+                            match self.math_cache.get_mut(&tex) {
+                                Some(existing) => existing.merge(render),
+                                None => {
+                                    self.math_cache.insert(tex, render);
+                                }
+                            }
+                            self.math_revision = self.math_revision.wrapping_add(1);
                         }
                         Err(_) => {
+                            self.pending_math.remove(&tex);
                             // Half-typed TeX fails a new way per keystroke;
                             // keep the memory of failures bounded.
                             if self.failed_math.len() > MAX_FAILED_MATH {
                                 self.failed_math.clear();
                             }
-                            self.failed_math.insert(tex.clone());
+                            self.failed_math.insert(tex);
                         }
                     }
                 }
-                self.pending_math.remove(&tex);
                 Task::none()
             }
             _ => Task::none(),
@@ -322,11 +350,24 @@ impl EditorPane {
     /// is neither cached, nor being decoded, nor known to fail. Paths resolve
     /// relative to the active document.
     pub fn load_images(&mut self, vault_root: &str, active_path: &str) -> Task<Message> {
+        self.load_images_in(vault_root, active_path, 0..self.highlight.lines.len())
+    }
+
+    /// Range-scoped counterpart of [`Self::load_images`], inspecting only
+    /// `range` (clamped to the current lines).
+    pub fn load_images_in(
+        &mut self,
+        vault_root: &str,
+        active_path: &str,
+        range: std::ops::Range<usize>,
+    ) -> Task<Message> {
         let Some(base_path) = image_base(vault_root, active_path) else {
             return Task::none();
         };
+        let start = range.start.min(self.highlight.lines.len());
+        let end = range.end.min(self.highlight.lines.len()).max(start);
         let mut tasks = Vec::new();
-        for line in &self.highlight.lines {
+        for line in &self.highlight.lines[start..end] {
             for span in &line.spans {
                 let Some(key) = span.image_path.as_ref().filter(|_| span.is_image) else {
                     continue;
@@ -396,8 +437,15 @@ impl EditorPane {
     /// rendering, nor known to fail. They are marked as rendering: the caller
     /// starts each one and reports back with [`Self::pdf_crop_loaded`].
     pub fn take_wanted_pdf_crops(&mut self) -> Vec<String> {
+        self.take_wanted_pdf_crops_in(0..self.highlight.lines.len())
+    }
+
+    /// Range-scoped counterpart of [`Self::take_wanted_pdf_crops`].
+    pub fn take_wanted_pdf_crops_in(&mut self, range: std::ops::Range<usize>) -> Vec<String> {
+        let start = range.start.min(self.highlight.lines.len());
+        let end = range.end.min(self.highlight.lines.len()).max(start);
         let mut wanted = Vec::new();
-        for line in &self.highlight.lines {
+        for line in &self.highlight.lines[start..end] {
             for span in line.spans.iter().filter(|s| s.is_image) {
                 let Some(key) = span.image_path.as_ref().filter(|k| is_pdf_crop(k)) else {
                     continue;
@@ -415,19 +463,31 @@ impl EditorPane {
     }
 
     /// A crop finished rendering. Dropped if the images were forgotten since.
-    pub fn pdf_crop_loaded(&mut self, key: String, result: Result<(Handle, f32, f32), String>) {
+    pub fn pdf_crop_loaded(
+        &mut self,
+        key: String,
+        result: Result<(Handle, f32, f32, bool), String>,
+    ) {
         if !self.pending_crops.remove(&key) {
             return;
         }
         match result {
-            Ok(image) => {
+            Ok((handle, width, height, drifted)) => {
                 self.stale_images.remove(&key);
-                self.image_cache.insert(key, image);
+                if drifted {
+                    self.drifted_crops.insert(key.clone());
+                } else {
+                    self.drifted_crops.remove(&key);
+                }
+                self.image_cache.insert(key, (handle, width, height));
                 self.images_revision = self.images_revision.wrapping_add(1);
             }
             Err(e) => {
                 log::warn!("Could not show {key}: {e}");
-                if self.stale_images.remove(&key) && self.image_cache.remove(&key).is_some() {
+                let drift_changed = self.drifted_crops.remove(&key);
+                if (self.stale_images.remove(&key) && self.image_cache.remove(&key).is_some())
+                    || drift_changed
+                {
                     self.images_revision = self.images_revision.wrapping_add(1);
                 }
                 self.failed_crops.insert(key);
@@ -495,6 +555,7 @@ impl EditorPane {
         self.failed_images.clear();
         self.pending_crops.clear();
         self.failed_crops.clear();
+        self.drifted_crops.clear();
         self.stale_images.clear();
         self.images_revision = self.images_revision.wrapping_add(1);
     }
@@ -505,6 +566,7 @@ impl EditorPane {
         self.math_cache.clear();
         self.pending_math.clear();
         self.failed_math.clear();
+        self.math_revision = self.math_revision.wrapping_add(1);
     }
 
     /// Spawn render tasks for any not-yet-cached math spans. `scale_factor` is
@@ -514,119 +576,122 @@ impl EditorPane {
     /// in flight across a rescale are dropped instead of re-populating the
     /// cache with stale-density bitmaps.
     pub fn load_math(&mut self, scale_factor: f32) -> Task<Message> {
+        self.load_math_in(scale_factor, 0..self.highlight.lines.len())
+    }
+
+    /// Range-scoped counterpart of [`Self::load_math`]. Inspects only `range`,
+    /// plus the opening fence of a multi-line math block if a line inside
+    /// `range` belongs to one (since its consolidated TeX sits on the opening
+    /// fence).
+    pub fn load_math_in(
+        &mut self,
+        scale_factor: f32,
+        range: std::ops::Range<usize>,
+    ) -> Task<Message> {
         self.math_scale_factor = scale_factor;
-        let mut tasks = Vec::new();
-        for line in &self.highlight.lines {
+        let lines = &self.highlight.lines;
+        let start = range.start.min(lines.len());
+        let end = range.end.min(lines.len()).max(start);
+
+        let mut needed: HashMap<String, latex::MathStyleRequest> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut record_line = |line: &crate::editor::highlight::StyledLine| {
             for span in &line.spans {
-                if span.is_math {
-                    let tex = span
-                        .visible_text(false)
-                        .trim_matches('$')
-                        .trim()
-                        .to_string();
-                    if !tex.is_empty()
-                        && !self.math_cache.contains_key(&tex)
-                        && !self.failed_math.contains(&tex)
-                        && self.pending_math.insert(tex.clone())
-                    {
-                        let tex_clone = tex.clone();
-                        // Chosen here, on the UI thread, not when the task runs.
-                        let ink = crate::design::tokens().doc_math;
-                        tasks.push(Task::perform(
-                            crate::app::blocking(move || {
-                                let render = render_latex_task(&tex_clone, scale_factor, ink);
-                                (tex_clone, render)
-                            }),
-                            move |(t, r)| {
-                                Message::Editor(EditorMessage::MathRendered(
-                                    t,
-                                    scale_factor,
-                                    ink,
-                                    r,
-                                ))
-                            },
-                        ));
+                if !span.is_math {
+                    continue;
+                }
+                let tex = span.visible_text(false).trim_matches('$').trim();
+                if tex.is_empty() {
+                    continue;
+                }
+                let req = match needed.get_mut(tex) {
+                    Some(req) => req,
+                    None => {
+                        let key = tex.to_string();
+                        order.push(key.clone());
+                        needed.entry(key).or_default()
                     }
+                };
+                if line.is_math_block {
+                    req.block = true;
+                } else {
+                    req.inline = true;
                 }
             }
+        };
+
+        for idx in start..end {
+            let line = &lines[idx];
+            record_line(line);
+            if line.is_math_block
+                && line.block_id > 0
+                && line
+                    .spans
+                    .iter()
+                    .all(|s| s.visible_text(false).trim_matches('$').trim().is_empty())
+                && let Some(head) = math_block_head(lines, idx)
+            {
+                record_line(&lines[head]);
+            }
+        }
+
+        let ink = crate::design::tokens().doc_math;
+        let mut tasks = Vec::new();
+        for tex in order {
+            let mut req = needed.remove(&tex).unwrap_or_default();
+            if self.failed_math.contains(&tex) {
+                continue;
+            }
+            if let Some(cached) = self.math_cache.get(&tex) {
+                if cached.has_inline {
+                    req.inline = false;
+                }
+                if cached.has_block {
+                    req.block = false;
+                }
+            }
+            if let Some(pending) = self.pending_math.get(&tex) {
+                if pending.inline {
+                    req.inline = false;
+                }
+                if pending.block {
+                    req.block = false;
+                }
+            }
+            if !req.inline && !req.block {
+                continue;
+            }
+            let pending = self.pending_math.entry(tex.clone()).or_default();
+            pending.inline |= req.inline;
+            pending.block |= req.block;
+
+            let tex_clone = tex.clone();
+            tasks.push(Task::perform(
+                crate::app::blocking(move || {
+                    let render = latex::render_latex_styles(&tex_clone, scale_factor, ink, req);
+                    (tex_clone, render)
+                }),
+                move |(t, r)| Message::Editor(EditorMessage::MathRendered(t, scale_factor, ink, r)),
+            ));
         }
         Task::batch(tasks)
     }
 }
 
-pub(crate) fn render_latex_task(
-    tex: &str,
-    scale_factor: f32,
-    ink: iced::Color,
-) -> Result<crate::editor::renderer::MathRender, String> {
-    use ratex_layout::{LayoutOptions, layout, to_display_list};
-    use ratex_parser::parser::parse;
-    use ratex_render::{RenderOptions, render_to_png};
-    use ratex_types::color::Color as RatexColor;
-    use ratex_types::math_style::MathStyle;
-
-    // Rasterize twice: inline math is displayed at 1.0× logical size, block
-    // math at MATH_BLOCK_SCALE×. Giving each context a bitmap whose pixel
-    // density matches its display size exactly (logical × scale_factor device
-    // pixels) means both draw 1:1 on the device grid — resampling at a
-    // fractional ratio renders thin glyph strokes alternately crisp and
-    // blurry.
-    let render_at =
-        |device_pixel_ratio: f32, style: MathStyle| -> Result<(Handle, f32, f32), String> {
-            let options = RenderOptions {
-                font_size: 24.0,
-                padding: 4.0,
-                background_color: RatexColor {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.0,
-                },
-                font_dir: String::new(),
-                device_pixel_ratio,
-            };
-
-            let layout_opts = LayoutOptions::default()
-                .with_style(style)
-                .with_color(RatexColor {
-                    r: ink.r,
-                    g: ink.g,
-                    b: ink.b,
-                    a: 1.0,
-                });
-
-            let ast = parse(tex).map_err(|e| format!("Parse error: {}", e))?;
-            let lbox = layout(&ast, &layout_opts);
-            let display_list = to_display_list(&lbox);
-            let bytes = render_to_png(&display_list, &options)
-                .map_err(|e| format!("Render error: {:?}", e))?;
-
-            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-            let (w, h) = img.dimensions();
-            // Logical size = bitmap pixels / raster DPR; layout works in logical
-            // units, so this is DPR-invariant.
-            Ok((
-                Handle::from_bytes(bytes),
-                w as f32 / device_pixel_ratio,
-                h as f32 / device_pixel_ratio,
-            ))
-        };
-
-    let scale = scale_factor.clamp(1.0, 6.0);
-    let block_scale = crate::editor::renderer::MATH_BLOCK_SCALE;
-    // `$…$` in a line takes text style (smaller limits and fractions), as in
-    // LaTeX; `$$…$$` display style.
-    let (inline_handle, width, height) = render_at(scale, MathStyle::Text)?;
-    let (block_handle, block_w, block_h) =
-        render_at((block_scale * scale).min(6.0), MathStyle::Display)?;
-    Ok(crate::editor::renderer::MathRender {
-        inline_handle,
-        block_handle,
-        width,
-        height,
-        block_width: block_w * block_scale,
-        block_height: block_h * block_scale,
-    })
+/// Index of the opening fence of the math block containing `idx`, if any.
+pub(crate) fn math_block_head(
+    lines: &[crate::editor::highlight::StyledLine],
+    idx: usize,
+) -> Option<usize> {
+    let line = lines.get(idx)?;
+    if !line.is_math_block || line.block_id == 0 {
+        return None;
+    }
+    let mut head = idx;
+    while head > 0 && lines[head - 1].block_id == line.block_id {
+        head -= 1;
+    }
+    Some(head)
 }
 
 /// The file an image link points at: `<…>` (CommonMark's form for paths with

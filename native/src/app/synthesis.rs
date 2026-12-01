@@ -72,7 +72,7 @@ impl MdEditor {
             self.ui.notify(
                 ToastKind::Warning,
                 format!(
-                    "Unsupported code block language '{}' (supported: sh, bash, python)",
+                    "Unsupported code block language '{}' (supported: sh, bash, python, rust, sqlite)",
                     fence.lang
                 ),
                 false,

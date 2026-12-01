@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 mod attachments;
 mod geometry;
+mod metadata;
 mod renderer;
 mod toc;
 mod toc_synth;
 mod worker;
 
 pub use attachments::PdfAttachmentInfo;
+pub use metadata::PdfDocMetadata;
 pub use renderer::*;
 pub use toc::*;
 pub use toc_synth::synthesize_toc;

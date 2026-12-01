@@ -274,8 +274,30 @@ impl MdEditor {
                 return Task::none();
             }
         };
+        let mut refresh_task = Task::none();
         if outcome.created {
             self.vault.entries = md_editor_core::vault::list_vault(&self.state).unwrap_or_default();
+            self.invalidate_graph();
+        } else if let Some(pane) = self.pane_holding(&outcome.path) {
+            let is_active_dirty = self.with_pane(pane, |app| {
+                app.active_path.as_deref() == Some(outcome.path.as_str()) && app.editor.buffer.dirty
+            });
+            if !is_active_dirty
+                && matches!(
+                    md_editor_core::daily::update_daily_activity_footer(&self.state, &today),
+                    Ok(true)
+                )
+            {
+                refresh_task = route_to(
+                    pane,
+                    self.with_pane(pane, |app| app.reload_open_note_from_disk()),
+                );
+                self.invalidate_graph();
+            }
+        } else if matches!(
+            md_editor_core::daily::update_daily_activity_footer(&self.state, &today),
+            Ok(true)
+        ) {
             self.invalidate_graph();
         }
         self.reveal_in_sidebar(&outcome.path);
@@ -285,14 +307,28 @@ impl MdEditor {
                 .pane_holding(&outcome.path)
                 .unwrap_or(self.workspace.focused);
             let cursor_task = self.with_pane(target, |app| {
-                app.run_editor_command(EditorCommand::MoveCursor {
-                    movement: crate::editor::buffer::Movement::DocEnd,
-                    extend: false,
-                })
+                let text = app.editor.buffer.text();
+                if let Some((idx, _)) = text
+                    .lines()
+                    .enumerate()
+                    .find(|(_, l)| l.trim() == "## Notes")
+                {
+                    let line = (idx + 1).min(app.editor.buffer.line_count().saturating_sub(1));
+                    app.run_editor_command(EditorCommand::SetCursor {
+                        line,
+                        col: 0,
+                        affinity: crate::editor::buffer::Affinity::Downstream,
+                    })
+                } else {
+                    app.run_editor_command(EditorCommand::MoveCursor {
+                        movement: crate::editor::buffer::Movement::DocEnd,
+                        extend: false,
+                    })
+                }
             });
             return Task::batch(vec![open_task, route_to(target, cursor_task)]);
         }
-        open_task
+        Task::batch(vec![refresh_task, open_task])
     }
 
     fn dismiss_overlays_for_desk_switch(&mut self) {

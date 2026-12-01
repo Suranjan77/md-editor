@@ -151,29 +151,62 @@ impl MdEditor {
         self.load_editor_resources()
     }
 
-    /// Load images and math for the freshly highlighted lines. Images resolve
-    /// relative to the active document, so the vault root + active path are
-    /// supplied from the shell.
+    /// Load images and math for the whole document. Images resolve relative to
+    /// the active document, so the vault root + active path are supplied from
+    /// the shell.
     pub(super) fn load_editor_resources(&mut self) -> Task<Message> {
         let images = match (self.vault.root.clone(), self.active_path.clone()) {
             (Some(root), Some(path)) => self.editor.load_images(&root, &path),
             _ => Task::none(),
         };
+        let crops = self.editor.take_wanted_pdf_crops();
         Task::batch(vec![
             images,
-            self.load_pdf_crops(),
+            self.load_pdf_crops_for(crops),
             self.editor.load_math(self.ui.scale_factor),
         ])
     }
 
-    /// Render, off the UI thread, each `pdf://…&crop=` image the note shows
-    /// that is not rendered yet. Paths resolve the way the link opens.
-    fn load_pdf_crops(&mut self) -> Task<Message> {
+    /// Range-scoped counterpart of [`Self::load_editor_resources`], used after
+    /// an incremental edit so keystrokes only scan the lines that changed.
+    pub(super) fn load_editor_resources_in(
+        &mut self,
+        range: std::ops::Range<usize>,
+    ) -> Task<Message> {
+        let images = match (self.vault.root.clone(), self.active_path.clone()) {
+            (Some(root), Some(path)) => self.editor.load_images_in(&root, &path, range.clone()),
+            _ => Task::none(),
+        };
+        let math_range = if range.is_empty() {
+            let lines = &self.editor.highlight.lines;
+            crate::editor_state::math_block_head(lines, range.start)
+                .or_else(|| {
+                    range
+                        .start
+                        .checked_sub(1)
+                        .and_then(|prev| crate::editor_state::math_block_head(lines, prev))
+                })
+                .map(|head| head..head + 1)
+                .unwrap_or_else(|| range.clone())
+        } else {
+            range.clone()
+        };
+        let crops = self.editor.take_wanted_pdf_crops_in(range);
+        Task::batch(vec![
+            images,
+            self.load_pdf_crops_for(crops),
+            self.editor.load_math_in(self.ui.scale_factor, math_range),
+        ])
+    }
+
+    /// Render, off the UI thread, each `pdf://…&crop=` image in `keys`.
+    /// Paths resolve the way the link opens.
+    fn load_pdf_crops_for(&mut self, keys: Vec<String>) -> Task<Message> {
         let Some(root) = self.vault.root.clone() else {
             return Task::none();
         };
         let mut tasks = Vec::new();
-        for key in self.editor.take_wanted_pdf_crops() {
+        for key in keys {
             let link = crate::pdf_notes::parse_pdf_link(unwrap_angle_brackets(&key));
             let rel =
                 resolve_relative_link_path(Some(&root), self.active_path.as_deref(), &link.path);
@@ -192,6 +225,8 @@ impl MdEditor {
             let (width, height) = (region.width * 4.0 / 3.0, region.height * 4.0 / 3.0);
             let target_px = (width * self.ui.scale_factor * 2.0).clamp(64.0, 3000.0) as u32;
             let state = self.state.clone();
+            let crop_key = unwrap_angle_brackets(&key).to_string();
+            let embedded_doc = link.doc;
             tasks.push(Task::perform(
                 super::blocking(move || {
                     let renderer = state
@@ -201,12 +236,21 @@ impl MdEditor {
                     let image = renderer
                         .render_region(&abs.to_string_lossy(), page, region, target_px)
                         .map_err(|e| e.to_string())?;
+                    let drifted = md_editor_core::pdf::compute_provisional_id(&abs)
+                        .ok()
+                        .is_some_and(|(doc_id, _, _)| {
+                            state.check_or_record_crop_drift(
+                                &crop_key,
+                                embedded_doc.as_deref(),
+                                &doc_id,
+                            )
+                        });
                     let handle = iced::widget::image::Handle::from_rgba(
                         image.width,
                         image.height,
                         image.rgba,
                     );
-                    Ok((handle, width, height))
+                    Ok((handle, width, height, drifted))
                 }),
                 move |result| Message::Editor(EditorMessage::PdfCropLoaded(key.clone(), result)),
             ));
@@ -295,7 +339,8 @@ impl MdEditor {
             if result.text_changed {
                 self.editor.toc_entries = self.editor.buffer.toc();
             }
-            self.highlight_all()
+            let changed = self.editor.refresh_highlighting();
+            self.load_editor_resources_in(changed)
         } else if result.text_changed {
             self.editor.toc_entries = self.editor.buffer.toc();
             Task::none()

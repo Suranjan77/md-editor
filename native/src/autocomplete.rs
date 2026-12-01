@@ -14,6 +14,8 @@ pub enum CompletionKind {
     Wikilink,
     /// `@query` — a `.bib` or vault-PDF citation.
     Citation,
+    /// `#query` — a vault `#tag`.
+    Tag,
     /// `/query` at the start of a line — a block to insert.
     Slash,
 }
@@ -76,6 +78,34 @@ pub fn detect(before_caret: &str) -> Option<(CompletionKind, usize, String)> {
         {
             let col = before_caret[..at].chars().count();
             return Some((CompletionKind::Citation, col, query.to_string()));
+        }
+    }
+    if let Some(at) = before_caret.rfind('#') {
+        let prefix = &before_caret[..at];
+        let prev = prefix.chars().next_back();
+        let prev_ok = prev.is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ';' | '"' | '\'')
+        });
+        let query = &before_caret[at + 1..];
+        let query_chars_ok = query
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/'));
+        let heading_safe = if prefix.trim().is_empty() {
+            // Avoid popping up tag completion while writing `# Heading`.
+            query
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        } else {
+            query.is_empty()
+                || query
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+        };
+        if prev_ok && heading_safe && query_chars_ok && query.chars().count() <= 40 {
+            let col = prefix.chars().count();
+            return Some((CompletionKind::Tag, col, query.to_string()));
         }
     }
     let indent = before_caret.len() - before_caret.trim_start().len();
@@ -242,6 +272,34 @@ pub fn wikilink_items(paths: &[&str], query: &str) -> Vec<CompletionItem> {
 fn is_note(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// Vault tags matching `query`, best first (preserving vault tag frequency order on ties).
+pub fn tag_items(tags: &[(String, usize)], query: &str) -> Vec<CompletionItem> {
+    let mut scored: Vec<(i32, usize)> = tags
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (tag, _))| crate::fuzzy::score(tag, query).map(|s| (s, i)))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|(_, i)| {
+            let (tag, count) = &tags[i];
+            let detail = if *count == 1 {
+                "1 note".to_string()
+            } else {
+                format!("{count} notes")
+            };
+            CompletionItem {
+                label: format!("#{tag}"),
+                detail: Some(detail),
+                insert: format!("#{tag}"),
+                caret_back: 0,
+            }
+        })
+        .collect()
 }
 
 /// Blocks `/` can insert: (name, keywords, text, caret steps back).

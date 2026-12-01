@@ -3,33 +3,10 @@
 What is still not done, as of 2026-11-27. It replaces the finished plans (UI overhaul, code
 health, bug review, e2e bug discovery, tabs and images, split layouts) and the product
 roadmap. They were checked against the code, and everything else in them is built and
-covered by tests (git history has the plans themselves, up to `0cdab3a`). Remove an item
-here when it lands; record how the feature works in `wiki/`.
-
-## Roadmap features built only in part
-
-- **Keystroke cost.** `EditorPane::refresh_highlighting` still copies the whole note into
-  a `String` on each edit, and loading images, math and PDF crops walks every highlighted
-  line instead of just the changed range. Image decoding, file checks and math rendering
-  are off the UI thread and deduplicated, and the word count is cached per revision.
-- **LaTeX rendering.** `editor_state.rs::render_latex_task` encodes each formula to PNG and
-  decodes it again just to read its size, and renders it twice (inline and display), so
-  it parses twice. Handing over RGBA (`Handle::from_rgba`) and parsing once would fix
-  both.
-- **PDF page text cache.** The worker caches open documents (an LRU of three) but not
-  extracted page text, so a repeated search extracts the text from PDFium again.
-- **Daily Desk brief.** It takes the first five `[!question]` / `[!claim]` callouts in path
-  order. Nothing is scheduled or comes due (no spacing), PDF highlights are not included,
-  and there is no footer of the notes edited and PDFs read that day.
-- **`@` citations** come from `.bib` files and PDF file names (`Author - Year - Title`), not
-  from the metadata inside PDFs.
-- **Run Code Block** handles `sh`/`bash` and `python` (not `rust` or `sqlite`), and it is
-  not sandboxed. It runs with the user's permissions, as the User Guide says.
+covered by tests (git history has the plans themselves, up to `0cdab3a`). Remove an item here when it lands; record how the feature works in `wiki/`.
 
 ## Roadmap features not built
 
-- Inline `#tags` (highlighting, index, search).
-- Drift badges on `pdf://` crop citations (amber when the PDF changed under the crop).
 - Note history: snapshots and a slider to scrub through them (plus git history when the
   vault is a repository).
 - AVIF images. The format was dropped from the supported list rather than decoded.

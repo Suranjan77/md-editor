@@ -5,6 +5,7 @@ pub mod pdf_sidecar;
 mod pdf_store;
 pub mod tracker_sidecar;
 pub use error::{StateError, StateResult};
+pub use pdf_store::VaultPdfAnnotationSummary;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Mutex, MutexGuard,
@@ -58,6 +59,8 @@ impl AppState {
     }
 
     fn new_with_db_path(db_path: &Path) -> Self {
+        static DB_OPEN_LOCK: Mutex<()> = Mutex::new(());
+        let _open_guard = DB_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (db, startup_notice) = match open_and_initialize_db(db_path) {
             Ok(db) => (db, None),
             Err(first_error) => {
@@ -84,6 +87,7 @@ impl AppState {
         let _ = db.pragma_update(None, "journal_mode", "WAL");
         let _ = db.pragma_update(None, "synchronous", "NORMAL");
         let _ = db.busy_timeout(Duration::from_secs(5));
+        drop(_open_guard);
 
         AppState {
             vault_root: Mutex::new(None),
@@ -186,7 +190,7 @@ impl AppState {
 
 /// Current on-disk schema version. Bump this and add a corresponding arm in
 /// [`apply_migrations`] whenever the schema changes.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -321,11 +325,43 @@ fn apply_migrations(db: &Connection) -> rusqlite::Result<()> {
         migrate_tracker_v5(db)?;
     }
 
+    // v6: cache extracted tags per file in vault_file_meta, and store baseline
+    // PDF identities for legacy pdf:// crop links without an embedded &doc= hash.
+    if version < 6 {
+        migrate_v6(db)?;
+    }
+
     if version < SCHEMA_VERSION {
         version = SCHEMA_VERSION;
     }
 
     db.execute_batch(&format!("PRAGMA user_version = {version};"))?;
+    Ok(())
+}
+
+fn migrate_v6(db: &Connection) -> rusqlite::Result<()> {
+    let mut has_tags_json = false;
+    {
+        let mut stmt = db.prepare("PRAGMA table_info(vault_file_meta)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in rows.flatten() {
+            if name == "tags_json" {
+                has_tags_json = true;
+                break;
+            }
+        }
+    }
+    if !has_tags_json {
+        db.execute_batch("ALTER TABLE vault_file_meta ADD COLUMN tags_json TEXT;")?;
+    }
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pdf_crop_baselines (
+            vault_scope TEXT NOT NULL,
+            crop_key TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            PRIMARY KEY (vault_scope, crop_key)
+        );",
+    )?;
     Ok(())
 }
 
@@ -429,6 +465,7 @@ const DB_FILE_NAME: &str = "md_editor_settings.sqlite";
 
 fn open_and_initialize_db(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
+    let _ = db.busy_timeout(Duration::from_secs(5));
     init_schema(&db)?;
     Ok(db)
 }

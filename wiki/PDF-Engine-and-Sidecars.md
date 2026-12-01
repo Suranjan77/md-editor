@@ -84,7 +84,8 @@ the target page never queues behind a backlog of prefetches, link extractions, o
 
 Standard channel: `PageCount`, `ExtractText`, `PageSizes`, `RenderPage`, `GetToc`,
 `GetReferences`, `GetEmbeddedToc`, `GetLinks`, `SearchText`, `RenderLinkPreview`,
-`RenderRegion`, `GetPageText`, `GetPageTextBackground`, `RecoverToc`, `Attachments`, `Wake`. Priority channel:
+`RenderRegion`, `GetPageText`, `GetPageTextBackground`, `RecoverToc`, `DocumentMetadata`,
+`Attachments`, `Wake`. Priority channel:
 `PriorityRender { path, page_index, scale, resp }`.
 
 Every command carries a `SyncSender` for its reply, and the `PdfRenderer` methods block on
@@ -108,9 +109,16 @@ that name, so a PDF replaced since it was listed never yields one file under ano
 name. Both go through one `PdfCommand::Attachments` arm, handled in `pdf/attachments.rs`.
 Files attached to page annotations (`/FileAttachment` paperclips) are not read yet.
 
-**Document cache.** The worker keeps the last few opened documents (`DOC_CACHE_CAPACITY`),
-stamped with their file's size and modification time. A file replaced on disk is loaded
-again on its next command instead of serving the old pages.
+**Document, page-text, and metadata caches.** The worker keeps the last few opened documents
+(`DOC_CACHE_CAPACITY = 3`), stamped with their file's size and modification time, alongside a
+per-document `page_texts` cache (`HashMap<u16, Arc<PdfPageText>>`). Every command that reads
+page text (`GetPageText`, `GetPageTextBackground`, `ExtractText`, `GetToc`, `GetReferences`,
+and `SearchText`) shares this cache so repeated searches and page reads do not re-extract
+text from PDFium. Evicting a document from the LRU or replacing its file on disk removes its
+cached page texts too. `DocumentMetadata` (`document_metadata(path)`) reads `/Title`,
+`/Author`, and 4-digit year from `/CreationDate` or `/ModDate` (ignoring junk titles such as
+`"untitled"` or bare `.pdf` names) and caches them per `(path, file_stamp)` without evicting
+the open documents in the 3-document LRU.
 
 **Coordinates.** Every `PdfRect` that leaves core (char boxes, search hits, annotation
 rects, links) is in the *displayed* page box: `page.width()` × `page.height()` after
