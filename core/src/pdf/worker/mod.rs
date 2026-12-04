@@ -1,10 +1,14 @@
-//! The PDFium background worker: 3-document LRU cache, priority render queue, interactive and background command lanes, and command handlers.
+//! The PDFium background worker: 3-document LRU cache, per-document page-text cache, priority render queue, and command handlers.
+
+mod search;
 
 mod page_cache;
 
 use super::*;
-pub(super) use page_cache::{DOC_CACHE_CAPACITY, PAGE_TEXT_CACHE_CAPACITY, lru_get_or_insert_with};
-use page_cache::{FileStamp, PageTextCache, file_stamp, search_cached_page_text};
+pub(super) use page_cache::{DOC_CACHE_CAPACITY, lru_get_or_insert_with};
+use page_cache::{FileStamp, file_stamp};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Largest render scale for a page region (pixels per point, ~576 dpi).
@@ -35,10 +39,16 @@ pub(super) struct Worker<'a> {
     pub(super) documents: VecDeque<(String, PdfDocument<'a>)>,
     /// Size and modification time of each cached document's file when it was
     /// loaded: a file replaced on disk is loaded again, not served stale.
-    stamps: std::collections::HashMap<String, FileStamp>,
-    /// Stamp-validated LRU of extracted page text + char boxes so repeat
-    /// searches, selection hit-tests, and cross-ref previews skip PDFium.
-    pub(super) page_text_cache: PageTextCache,
+    stamps: HashMap<String, FileStamp>,
+    /// Extracted page text cache bounded to the documents currently in `documents`.
+    pub(super) page_texts: HashMap<String, HashMap<u16, Arc<PdfPageText>>>,
+    /// Bibliographic metadata cache keyed by path + file stamp so `@` citation
+    /// indexing never evicts the open documents in `documents`.
+    pub(super) metadata_cache: HashMap<String, (FileStamp, PdfDocMetadata)>,
+    /// Number of times PDFium `build_page_text` actually ran (for cache hit tests).
+    pub(super) text_extractions: u64,
+    /// Number of times PDFium metadata was loaded on cache miss.
+    pub(super) metadata_loads: u64,
     /// Commands someone is waiting on to draw the screen: renders, sizes,
     /// links, the visible pages' text. Always served before `background`.
     pub(super) interactive: VecDeque<PdfCommand>,
@@ -47,7 +57,7 @@ pub(super) struct Worker<'a> {
     pub(super) background: VecDeque<PdfCommand>,
     pub(super) receiver: Receiver<PdfCommand>,
     pub(super) priority_receiver: Receiver<PriorityRender>,
-    pub(super) visible_range: std::sync::Arc<std::sync::Mutex<Option<(u16, u16, String)>>>,
+    pub(super) visible_range: Arc<std::sync::Mutex<Option<(u16, u16, String)>>>,
 }
 
 impl<'a> Worker<'a> {
@@ -55,13 +65,16 @@ impl<'a> Worker<'a> {
         pdfium: &'a Pdfium,
         receiver: Receiver<PdfCommand>,
         priority_receiver: Receiver<PriorityRender>,
-        visible_range: std::sync::Arc<std::sync::Mutex<Option<(u16, u16, String)>>>,
+        visible_range: Arc<std::sync::Mutex<Option<(u16, u16, String)>>>,
     ) -> Self {
         Self {
             pdfium,
             documents: VecDeque::with_capacity(DOC_CACHE_CAPACITY),
-            stamps: std::collections::HashMap::new(),
-            page_text_cache: PageTextCache::new(PAGE_TEXT_CACHE_CAPACITY),
+            stamps: HashMap::new(),
+            page_texts: HashMap::new(),
+            metadata_cache: HashMap::new(),
+            text_extractions: 0,
+            metadata_loads: 0,
             interactive: VecDeque::new(),
             background: VecDeque::new(),
             receiver,
@@ -153,6 +166,9 @@ impl<'a> Worker<'a> {
                         .map(|doc| recover_toc(doc, &page_texts)),
                 );
             }
+            PdfCommand::DocumentMetadata(path, resp) => {
+                let _ = resp.send(self.document_metadata(&path));
+            }
         }
     }
 
@@ -172,21 +188,26 @@ impl<'a> Worker<'a> {
         let stamp = file_stamp(path);
         if self.stamps.get(path) != stamp.as_ref() {
             self.documents.retain(|(cached, _)| cached != path);
-            self.page_text_cache.invalidate_path(path);
+            self.page_texts.remove(path);
         }
-        let documents = &self.documents;
-        self.stamps
-            .retain(|cached, _| cached == path || documents.iter().any(|(p, _)| p == cached));
-        match stamp {
-            Some(stamp) => self.stamps.insert(path.to_string(), stamp),
-            None => self.stamps.remove(path),
-        };
         let pdfium = self.pdfium;
         lru_get_or_insert_with(&mut self.documents, DOC_CACHE_CAPACITY, path, || {
             pdfium
                 .load_pdf_from_file(path, None)
                 .map_err(pdf_load_error)
-        })
+        })?;
+        let docs = &self.documents;
+        self.page_texts
+            .retain(|cached, _| docs.iter().any(|(p, _)| p == cached));
+        self.stamps
+            .retain(|cached, _| docs.iter().any(|(p, _)| p == cached));
+        if let Some(stamp) = stamp {
+            self.stamps.insert(path.to_string(), stamp);
+        }
+        self.documents
+            .back()
+            .map(|(_, doc)| doc)
+            .ok_or_else(|| PdfError::Other("PDF document was not loaded".to_string()))
     }
 
     fn is_outside_visible_window(&self, path: &str, index: u16) -> bool {
@@ -210,13 +231,12 @@ impl<'a> Worker<'a> {
     }
 
     pub(super) fn extract_text(&mut self, path: &str) -> PdfResult<String> {
-        let doc = self.open_document(path)?;
+        let count = self.page_count(path)?;
         let mut text = String::new();
-        for page in doc.pages().iter() {
-            if let Ok(tp) = page.text() {
-                text.push_str(&tp.all());
-                text.push('\n');
-            }
+        for index in 0..count {
+            let page = self.cached_page_text(path, index)?;
+            text.push_str(&page.text);
+            text.push('\n');
         }
         Ok(text)
     }
@@ -260,12 +280,15 @@ impl<'a> Worker<'a> {
     }
 
     pub(super) fn get_toc(&mut self, path: &str) -> PdfResult<(Vec<TocEntry>, bool)> {
-        let doc = self.open_document(path)?;
-        let embedded = embedded_toc(doc);
+        let embedded = {
+            let doc = self.open_document(path)?;
+            embedded_toc(doc)
+        };
         if !embedded.is_empty() {
             return Ok((embedded, false));
         }
-        let page_texts = build_all_page_texts(doc);
+        let page_texts = self.all_cached_page_texts(path)?;
+        let doc = self.open_document(path)?;
         Ok((recover_toc(doc, &page_texts), true))
     }
 
@@ -273,8 +296,8 @@ impl<'a> Worker<'a> {
         &mut self,
         path: &str,
     ) -> PdfResult<Vec<crate::references::ReferenceLink>> {
+        let page_texts = self.all_cached_page_texts(path)?;
         let doc = self.open_document(path)?;
-        let page_texts = build_all_page_texts(doc);
         let embedded = embedded_toc(doc);
         let toc = if embedded.is_empty() {
             recover_toc(doc, &page_texts)
@@ -337,47 +360,25 @@ impl<'a> Worker<'a> {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = if regex {
-            query.to_string()
+        let re = if regex {
+            Some(
+                regex::RegexBuilder::new(query)
+                    .case_insensitive(!match_case)
+                    .build()
+                    .map_err(|err| PdfError::Other(format!("Invalid PDF search regex: {err}")))?,
+            )
         } else {
-            regex::escape(query)
+            None
         };
-        let re = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(!match_case)
-            .build()
-            .map_err(|err| PdfError::Other(format!("Invalid PDF search regex: {err}")))?;
-        let _ = self.open_document(path)?;
-        let stamp = file_stamp(path);
-        let Some(doc_idx) = self.documents.iter().rposition(|(p, _)| p == path) else {
-            return Err(PdfError::Other("PDF document was not loaded".to_string()));
-        };
-        let page_count = self.documents[doc_idx].1.pages().len();
+        let page_count = self.page_count(path)?;
         let mut matches = Vec::new();
 
         for index in 0..page_count {
             if self.is_channel_disconnected() {
                 return Err(PdfError::WorkerGone);
             }
-            let page_idx = index as u16;
-            let page_hits = if let Some(s) = stamp
-                && let Some(cached) = self.page_text_cache.get(path, page_idx, s)
-            {
-                search_cached_page_text(cached, &re)
-            } else {
-                let page_text = {
-                    let doc = &self.documents[doc_idx].1;
-                    let page = doc
-                        .pages()
-                        .get(index)
-                        .map_err(|e| PdfError::Other(e.to_string()))?;
-                    build_page_text(&page, page_idx)?
-                };
-                let hits = search_cached_page_text(&page_text, &re);
-                if let Some(s) = stamp {
-                    self.page_text_cache.insert(path, page_idx, s, page_text);
-                }
-                hits
-            };
+            let page = self.cached_page_text(path, index)?;
+            let page_hits = search::search_cached_page(&page, query, re.as_ref(), match_case);
             for hit in page_hits {
                 matches.push(hit);
                 if matches.len() >= PDF_SEARCH_MATCH_LIMIT {
@@ -519,13 +520,26 @@ impl<'a> Worker<'a> {
     }
 
     pub(super) fn get_page_text(&mut self, path: &str, index: u16) -> PdfResult<PdfPageText> {
+        let arc = self.cached_page_text(path, index)?;
+        Ok((*arc).clone())
+    }
+
+    pub(super) fn cached_page_text(
+        &mut self,
+        path: &str,
+        index: u16,
+    ) -> PdfResult<Arc<PdfPageText>> {
         let stamp = file_stamp(path);
-        if let Some(s) = stamp
-            && let Some(cached) = self.page_text_cache.get(path, index, s)
+        if self.stamps.get(path) == stamp.as_ref()
+            && let Some(cached) = self
+                .page_texts
+                .get(path)
+                .and_then(|pages| pages.get(&index))
         {
-            return Ok(cached.clone());
+            return Ok(Arc::clone(cached));
         }
-        let page_text = {
+
+        let built = {
             let doc = self.open_document(path)?;
             let pages = doc.pages();
             if i32::from(index) >= pages.len() {
@@ -536,11 +550,50 @@ impl<'a> Worker<'a> {
                 .map_err(|e| PdfError::Other(e.to_string()))?;
             build_page_text(&page, index)?
         };
-        if let Some(s) = stamp {
-            self.page_text_cache
-                .insert(path, index, s, page_text.clone());
+        self.text_extractions += 1;
+        let arc = Arc::new(built);
+        self.page_texts
+            .entry(path.to_string())
+            .or_default()
+            .insert(index, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    fn all_cached_page_texts(&mut self, path: &str) -> PdfResult<Vec<PdfPageText>> {
+        let count = self.page_count(path)?;
+        let mut out = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            let page = self.cached_page_text(path, index)?;
+            out.push((*page).clone());
         }
-        Ok(page_text)
+        Ok(out)
+    }
+
+    pub(super) fn document_metadata(&mut self, path: &str) -> PdfResult<PdfDocMetadata> {
+        let Some(stamp) = file_stamp(path) else {
+            self.metadata_cache.remove(path);
+            return Err(PdfError::Other(format!("PDF file not found: {path}")));
+        };
+        if let Some((cached_stamp, cached_meta)) = self.metadata_cache.get(path)
+            && *cached_stamp == stamp
+        {
+            return Ok(cached_meta.clone());
+        }
+        let meta = if self.stamps.get(path) == Some(&stamp)
+            && let Some((_, doc)) = self.documents.iter().rev().find(|(p, _)| p == path)
+        {
+            super::metadata::extract_document_metadata(doc)
+        } else {
+            let doc = self
+                .pdfium
+                .load_pdf_from_file(path, None)
+                .map_err(pdf_load_error)?;
+            super::metadata::extract_document_metadata(&doc)
+        };
+        self.metadata_loads += 1;
+        self.metadata_cache
+            .insert(path.to_string(), (stamp, meta.clone()));
+        Ok(meta)
     }
 }
 

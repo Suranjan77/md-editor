@@ -52,7 +52,7 @@ impl MdEditor {
             CompletionKind::Wikilink => self.wikilink_completion_items(&query),
             CompletionKind::Citation => autocomplete::citation_items(&self.vault.citations, &query),
             CompletionKind::Tag => {
-                let tags = md_editor_core::tags::collect_vault_tags(&self.state);
+                let tags = md_editor_core::vault::list_vault_tags(&self.state).unwrap_or_default();
                 autocomplete::tag_items(&tags, &query)
             }
             CompletionKind::Slash => autocomplete::slash_items(&query),

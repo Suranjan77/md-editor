@@ -14,7 +14,7 @@ pub enum CompletionKind {
     Wikilink,
     /// `@query` — a `.bib` or vault-PDF citation.
     Citation,
-    /// `#query` — a hierarchical vault tag.
+    /// `#query` — a vault `#tag`.
     Tag,
     /// `/query` at the start of a line — a block to insert.
     Slash,
@@ -81,22 +81,30 @@ pub fn detect(before_caret: &str) -> Option<(CompletionKind, usize, String)> {
         }
     }
     if let Some(at) = before_caret.rfind('#') {
-        let prev_ok = before_caret[..at]
-            .chars()
-            .next_back()
-            .is_none_or(char::is_whitespace);
+        let prefix = &before_caret[..at];
+        let prev = prefix.chars().next_back();
+        let prev_ok = prev.is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ';' | '"' | '\'')
+        });
         let query = &before_caret[at + 1..];
-        // At column 0 require at least one character so typing `# ` for a
-        // heading never pops up the tag list.
-        let non_heading = at > 0 || !query.is_empty();
-        if prev_ok
-            && non_heading
-            && query.chars().count() <= 40
-            && query
+        let query_chars_ok = query
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/'));
+        let heading_safe = if prefix.trim().is_empty() {
+            // Avoid popping up tag completion while writing `# Heading`.
+            query
                 .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
-        {
-            let col = before_caret[..at].chars().count();
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        } else {
+            query.is_empty()
+                || query
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+        };
+        if prev_ok && heading_safe && query_chars_ok && query.chars().count() <= 40 {
+            let col = prefix.chars().count();
             return Some((CompletionKind::Tag, col, query.to_string()));
         }
     }
@@ -107,41 +115,6 @@ pub fn detect(before_caret: &str) -> Option<(CompletionKind, usize, String)> {
         return Some((CompletionKind::Slash, col, rest.to_string()));
     }
     None
-}
-
-/// Tag suggestions for `#query` ranked by fuzzy match and usage count.
-pub fn tag_items(vault_tags: &[(String, usize)], query: &str) -> Vec<CompletionItem> {
-    let q = query.trim().trim_start_matches('#').to_lowercase();
-    let mut scored: Vec<(i64, usize, &str)> = vault_tags
-        .iter()
-        .filter_map(|(tag, count)| {
-            let score = if q.is_empty() {
-                *count as i64
-            } else {
-                crate::fuzzy::score(&q, tag)?.into()
-            };
-            Some((score, *count, tag.as_str()))
-        })
-        .collect();
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(b.2))
-    });
-    scored
-        .into_iter()
-        .take(MAX_ITEMS)
-        .map(|(_, count, tag)| CompletionItem {
-            label: format!("#{tag}"),
-            detail: Some(if count == 1 {
-                "1 note".to_string()
-            } else {
-                format!("{count} notes")
-            }),
-            insert: format!("#{tag}"),
-            caret_back: 0,
-        })
-        .collect()
 }
 
 /// Canonical wikilink target text (`Name` when unique in `paths`, else `sub/Name` or full path).
@@ -299,6 +272,34 @@ pub fn wikilink_items(paths: &[&str], query: &str) -> Vec<CompletionItem> {
 fn is_note(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// Vault tags matching `query`, best first (preserving vault tag frequency order on ties).
+pub fn tag_items(tags: &[(String, usize)], query: &str) -> Vec<CompletionItem> {
+    let mut scored: Vec<(i32, usize)> = tags
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (tag, _))| crate::fuzzy::score(tag, query).map(|s| (s, i)))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|(_, i)| {
+            let (tag, count) = &tags[i];
+            let detail = if *count == 1 {
+                "1 note".to_string()
+            } else {
+                format!("{count} notes")
+            };
+            CompletionItem {
+                label: format!("#{tag}"),
+                detail: Some(detail),
+                insert: format!("#{tag}"),
+                caret_back: 0,
+            }
+        })
+        .collect()
 }
 
 /// Blocks `/` can insert: (name, keywords, text, caret steps back).

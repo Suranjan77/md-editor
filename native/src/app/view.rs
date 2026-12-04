@@ -216,6 +216,7 @@ impl MdEditor {
                     active_search_match,
                 )
                 .scale_factor(self.ui.scale_factor)
+                .drifted_crops(&pane.editor.drifted_crops)
                 .on_paste(|| Message::Editor(EditorMessage::Paste))
                 .reveal_caret(pane.editor.reveal_request, |view| {
                     Message::Editor(EditorMessage::CaretView(view))

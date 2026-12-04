@@ -109,22 +109,69 @@ fn handles_multibyte_utf8_authors_without_panic() {
 }
 
 #[test]
-fn extracts_embedded_pdf_metadata_for_raw_downloaded_pdfs() {
-    let raw_pdf = b"%PDF-1.7\n1 0 obj\n<< /Title (Attention Is All You Need) /Author (Ashish Vaswani and Noam Shazeer) /CreationDate (D:20170612000000Z) /Subject (arXiv:1706.03762v7 doi:10.48550/arXiv.1706.03762) >>\nendobj\n%%EOF";
-    let meta = pdf_meta::extract_pdf_metadata_from_bytes(raw_pdf);
-    assert_eq!(meta.title.as_deref(), Some("Attention Is All You Need"));
-    assert_eq!(
-        meta.author.as_deref(),
-        Some("Ashish Vaswani and Noam Shazeer")
+fn pdf_metadata_populates_opaque_pdf_citations_and_pairs_bib_entries() {
+    let bib = r#"
+@inproceedings{vaswani2017,
+  title = {Attention Is All You Need},
+  author = {Vaswani, Ashish and Shazeer, Noam},
+  year = {2017},
+}
+"#;
+    let pdfs = vec![
+        "papers/opaque_999.pdf".to_string(),
+        "papers/paper123.pdf".to_string(),
+        "papers/Author - 2020 - Explicit Title.pdf".to_string(),
+    ];
+    let mut meta = HashMap::new();
+    meta.insert(
+        "papers/opaque_999.pdf".to_string(),
+        PdfDocMetadata {
+            title: Some("Attention Is All You Need".to_string()),
+            author: Some("Ashish Vaswani, Noam Shazeer".to_string()),
+            year: Some("2017".to_string()),
+        },
     );
-    assert_eq!(meta.year.as_deref(), Some("2017"));
-    assert_eq!(meta.arxiv.as_deref(), Some("1706.03762v7"));
-    assert_eq!(meta.doi.as_deref(), Some("10.48550/arXiv.1706.03762"));
+    meta.insert(
+        "papers/paper123.pdf".to_string(),
+        PdfDocMetadata {
+            title: Some("Deep Residual Learning for Image Recognition".to_string()),
+            author: Some("Kaiming He, Xiangyu Zhang, Shaoqing Ren".to_string()),
+            year: Some("2015".to_string()),
+        },
+    );
+    // Structured filename takes precedence over metadata for Author/Year/Title.
+    meta.insert(
+        "papers/Author - 2020 - Explicit Title.pdf".to_string(),
+        PdfDocMetadata {
+            title: Some("Ignored Metadata Title".to_string()),
+            author: Some("Ignored Author".to_string()),
+            year: Some("1999".to_string()),
+        },
+    );
 
-    let entry = synthesize_pdf_citation("papers/1706.03762.pdf", Some(&meta));
-    assert_eq!(entry.key, "vaswani2017");
-    assert_eq!(entry.display, "Vaswani & Shazeer (2017)");
-    assert!(entry.title.contains("Attention Is All You Need"));
-    assert!(entry.title.contains("doi:10.48550/arXiv.1706.03762"));
-    assert_eq!(entry.pdf_path.as_deref(), Some("papers/1706.03762.pdf"));
+    let entries = collect_citations_from_vault_with_metadata(
+        &[("refs.bib".into(), bib.into())],
+        &pdfs,
+        &meta,
+    );
+    let find = |key: &str| entries.iter().find(|e| e.key == key).unwrap();
+
+    // .bib entry paired with opaque_999.pdf via metadata!
+    assert_eq!(
+        find("vaswani2017").pdf_path.as_deref(),
+        Some("papers/opaque_999.pdf")
+    );
+
+    // Unmatched opaque paper123.pdf synthesized from metadata!
+    let he = find("he2015");
+    assert_eq!(he.author, "He et al.");
+    assert_eq!(he.year.as_deref(), Some("2015"));
+    assert_eq!(he.title, "Deep Residual Learning for Image Recognition");
+    assert_eq!(he.display, "He et al. (2015)");
+    assert_eq!(he.pdf_path.as_deref(), Some("papers/paper123.pdf"));
+
+    // Structured filename keeps its explicit fields.
+    let explicit = find("Author - 2020 - Explicit Title");
+    assert_eq!(explicit.display, "Author (2020)");
+    assert_eq!(explicit.title, "Explicit Title");
 }

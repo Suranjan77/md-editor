@@ -112,11 +112,11 @@ impl<Message> Editor<'_, Message> {
                 }
                 ItemKind::Math { width, height } => {
                     let tex = math_source(&line.spans[item.span_idx]);
-                    if let Some(math) = self.math_cache.get(&(tex.to_string(), false)) {
+                    if let Some(math) = self.math_cache.get(tex).filter(|m| m.has_inline) {
                         let top = row.y + flow.axis(item.row) - height / 2.0;
                         self.paint_math_bitmap(
                             renderer,
-                            &math.handle,
+                            &math.inline_handle,
                             Rectangle {
                                 x,
                                 y: top,
@@ -172,71 +172,30 @@ impl<Message> Editor<'_, Message> {
         running_number: usize,
     ) {
         let Some((handle, image_box)) = self.image_box(span, frame.bounds.width) else {
-            if span
-                .image_path
-                .as_deref()
-                .is_some_and(|p| p.starts_with("pdf://"))
-            {
-                self.paint_pending_crop_shimmer(renderer, frame, row);
-            }
             return;
         };
         let (draw_w, draw_h) = (image_box.width, image_box.height);
         let draw_x = frame.bounds.x + image_box.x;
-        let img_rect = Rectangle {
+
+        let crop_rect = Rectangle {
             x: draw_x,
             y: row.y + IMAGE_TOP,
             width: draw_w,
             height: draw_h,
         };
 
-        if span
-            .image_path
-            .as_deref()
-            .is_some_and(may_have_transparency)
-        {
-            paint_checkerboard(renderer, img_rect);
-        }
-
         renderer.draw_image(
             iced::advanced::image::Image::new(handle.clone()),
-            img_rect,
+            crop_rect,
             frame.viewport,
         );
 
         if span
             .image_path
-            .as_deref()
-            .is_some_and(|k| self.drifted_crops.is_some_and(|set| set.contains(k)))
+            .as_ref()
+            .is_some_and(|p| self.drifted_crops.contains(p))
         {
-            let t = crate::design::tokens();
-            let badge_w = 104.0;
-            let badge_h = 20.0;
-            let badge_x = (draw_x + draw_w - badge_w - 8.0).max(draw_x + 4.0);
-            let badge_y = row.y + IMAGE_TOP + 8.0;
-            fill(
-                renderer,
-                Rectangle {
-                    x: badge_x,
-                    y: badge_y,
-                    width: badge_w,
-                    height: badge_h,
-                },
-                Border {
-                    color: t.status_warning,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                crate::design::fade(t.bg_raised, 0.92),
-            );
-            TextRun::new("Drift · re-crop", 11.0, Size::new(badge_w, badge_h))
-                .align(Horizontal::Center, Vertical::Center)
-                .draw(
-                    renderer,
-                    Point::new(badge_x + badge_w / 2.0, badge_y + badge_h / 2.0),
-                    t.status_warning,
-                    frame.viewport,
-                );
+            self.paint_crop_drift_badge(renderer, frame.viewport, crop_rect);
         }
 
         let caption = format!(
@@ -255,56 +214,65 @@ impl<Message> Editor<'_, Message> {
             );
     }
 
-    /// Subtle skeleton shimmer while a `pdf://...&crop=` figure renders.
-    fn paint_pending_crop_shimmer<R: Measure>(
+    fn paint_crop_drift_badge<R: Paint>(
         &self,
         renderer: &mut R,
-        frame: &Frame<'_>,
-        row: &LineBox<'_>,
+        viewport: Rectangle,
+        crop_rect: Rectangle,
     ) {
-        let t = crate::design::tokens();
-        let avail_w = text_column_width(frame.bounds.width);
-        let box_w = avail_w.clamp(160.0, 360.0);
-        let box_h = 96.0;
-        let x = frame.bounds.x + text_left(frame.bounds.width) + (avail_w - box_w) / 2.0;
-        let y = row.y + IMAGE_TOP;
-        fill(
-            renderer,
-            Rectangle {
-                x,
-                y,
-                width: box_w,
-                height: box_h,
-            },
-            Border {
-                color: t.border_subtle,
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            t.bg_raised,
-        );
-        let bar_color = crate::design::fade(t.fg_tertiary, 0.14);
-        for (idx, frac) in [0.72_f32, 0.88, 0.56].iter().enumerate() {
+        let overlay_clip = clip_viewport(viewport, crop_rect);
+        if overlay_clip.width <= 0.0 || overlay_clip.height <= 0.0 {
+            return;
+        }
+        renderer.with_layer(overlay_clip, |renderer| {
+            let t = crate::design::tokens();
             fill(
                 renderer,
-                Rectangle {
-                    x: x + 16.0,
-                    y: y + 18.0 + idx as f32 * 18.0,
-                    width: (box_w - 32.0) * *frac,
-                    height: 9.0,
+                crop_rect,
+                Border {
+                    color: t.status_warning,
+                    width: 2.0,
+                    radius: 4.0.into(),
                 },
-                rounded(4.0),
-                bar_color,
+                Color::TRANSPARENT,
             );
-        }
-        TextRun::new("Rendering PDF figure…", 11.0, Size::new(box_w, 16.0))
-            .align(Horizontal::Center, Vertical::Center)
+            let label = "PDF changed";
+            let badge_size = 11.0;
+            let pad_x = 7.0;
+            let pad_y = 3.0;
+            let text_w = measure_width::<R>(label, badge_size, bold_font());
+            let badge_w = text_w + 2.0 * pad_x;
+            let badge_h = badge_size * LINE_BOX_FACTOR + 2.0 * pad_y;
+            let inset = 6.0;
+            let badge_rect = Rectangle {
+                x: (crop_rect.x + crop_rect.width - badge_w - inset).max(crop_rect.x + 2.0),
+                y: crop_rect.y + inset,
+                width: badge_w,
+                height: badge_h,
+            };
+            fill(
+                renderer,
+                badge_rect,
+                Border {
+                    color: t.status_warning,
+                    width: 1.0,
+                    radius: (badge_h / 2.0).into(),
+                },
+                t.bg_popover,
+            );
+            TextRun::new(
+                label,
+                badge_size,
+                Size::new(text_w + 2.0, badge_size * LINE_BOX_FACTOR),
+            )
+            .font(bold_font())
             .draw(
                 renderer,
-                Point::new(x + box_w / 2.0, y + box_h - 14.0),
-                t.fg_tertiary,
-                frame.viewport,
+                Point::new(badge_rect.x + pad_x, self.snap_px(badge_rect.y + pad_y)),
+                t.status_warning,
+                overlay_clip,
             );
+        });
     }
 
     /// Block math that isn't being edited: the rendered equation, or its TeX
@@ -322,7 +290,7 @@ impl<Message> Editor<'_, Message> {
                 continue;
             }
             counters.equations += 1;
-            match self.math_cache.get(&(tex.to_string(), true)) {
+            match self.math_cache.get(tex).filter(|m| m.has_block) {
                 Some(math) => self.paint_rendered_block_math(renderer, frame, row, math, counters),
                 None => self.paint_math_source(renderer, frame, row, tex, counters),
             }
@@ -373,8 +341,8 @@ impl<Message> Editor<'_, Message> {
         let (extent, scroll_x) = self.row_scroll::<R>(frame, row);
         // The block bitmap is rasterized for exactly this scale (see
         // MathRender).
-        let draw_w = math.width;
-        let draw_h = math.height;
+        let draw_w = math.block_width;
+        let draw_h = math.block_height;
         let left = bounds.x + text_left(bounds.width);
         let draw_x = left
             + if draw_w <= extent.viewport_w {
@@ -411,12 +379,12 @@ impl<Message> Editor<'_, Message> {
             height: draw_h,
         };
         if draw_w <= extent.viewport_w {
-            self.paint_math_bitmap(renderer, &math.handle, bitmap, clip);
+            self.paint_math_bitmap(renderer, &math.block_handle, bitmap, clip);
         } else {
             // Renderers clip an image only to its layer, never to the clip
             // rectangle drawn with it.
             renderer.with_layer(clip, |renderer| {
-                self.paint_math_bitmap(renderer, &math.handle, bitmap, clip);
+                self.paint_math_bitmap(renderer, &math.block_handle, bitmap, clip);
             });
         }
     }
@@ -537,59 +505,4 @@ fn paint_checkbox<R: Measure>(
             crate::design::tokens().on_accent,
             frame.viewport,
         );
-}
-
-/// Whether an inline image path may carry an alpha channel that benefits from a
-/// subtle checkerboard backdrop (excludes `.ink.svg` sketches which intentionally
-/// blend into the note paper, and opaque `pdf://` crops).
-fn may_have_transparency(path: &str) -> bool {
-    if path.starts_with("pdf://") {
-        return false;
-    }
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".ink.svg") || lower.ends_with(".ink") {
-        return false;
-    }
-    lower.ends_with(".png")
-        || lower.ends_with(".webp")
-        || lower.ends_with(".gif")
-        || lower.ends_with(".svg")
-}
-
-/// Subtle 8px checkerboard behind transparent images so dark/light logos stay legible.
-fn paint_checkerboard<R: Measure>(renderer: &mut R, rect: Rectangle) {
-    const TILE: f32 = 8.0;
-    let t = crate::design::tokens();
-    fill(renderer, rect, Border::default(), t.bg_inset);
-    let cols = (rect.width / TILE).ceil() as usize;
-    let rows = (rect.height / TILE).ceil() as usize;
-    // Cap tile count so huge images stay O(1) to paint.
-    if cols.saturating_mul(rows) > 4096 {
-        return;
-    }
-    let alt = crate::design::fade(t.fg_tertiary, 0.08);
-    for r in 0..rows {
-        for c in 0..cols {
-            if (r + c) % 2 == 0 {
-                continue;
-            }
-            let x = rect.x + c as f32 * TILE;
-            let y = rect.y + r as f32 * TILE;
-            let w = (rect.x + rect.width - x).min(TILE);
-            let h = (rect.y + rect.height - y).min(TILE);
-            if w > 0.0 && h > 0.0 {
-                fill(
-                    renderer,
-                    Rectangle {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                    },
-                    Border::default(),
-                    alt,
-                );
-            }
-        }
-    }
 }

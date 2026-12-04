@@ -18,9 +18,9 @@ fn layout_revision_names_the_lines_and_resources_laid_out() {
     );
 
     let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
-    std::sync::Arc::make_mut(&mut pane.math_cache).insert(
-        ("x".into(), false),
-        crate::editor::renderer::MathRender::new(handle.clone(), 10.0, 10.0),
+    pane.math_cache.insert(
+        "x".into(),
+        crate::editor::renderer::MathRender::uniform(handle.clone(), handle.clone(), 10.0, 10.0),
     );
     let with_math = pane.layout_revision();
     assert_ne!(with_math, initial, "an equation arrived");
@@ -120,7 +120,7 @@ mod math_blocks {
 
         assert_eq!(tex, "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}");
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
                 .expect("align block should render");
         assert!(width > 0.0);
         assert!(height > 24.0, "both align rows should have visible height");
@@ -135,7 +135,7 @@ mod math_blocks {
 
         assert_eq!(tex, "\\begin {align}\na &= b \\nonumber\n\\end {align}");
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
                 .expect("align with nonumber should render");
         assert!(width > 0.0);
         assert!(height > 0.0);
@@ -158,7 +158,7 @@ After";
 
         assert_eq!(tex.lines().count(), 6);
         let crate::editor::renderer::MathRender { width, height, .. } =
-            render_latex_task(tex, true, 1.0, crate::design::tokens().doc_math)
+            render_latex_task(tex, 1.0, crate::design::tokens().doc_math)
                 .expect("the linalg align block should render");
         assert!(width > 0.0);
         assert!(height > 80.0, "all four align rows should be visible");
@@ -181,25 +181,17 @@ fn image_link_paths_unwrap_angle_brackets_and_decode() {
 /// fractions), `$$…$$` in display style.
 #[test]
 fn inline_math_uses_text_style_and_block_math_display_style() {
-    let inline = render_latex_task(
+    let render = render_latex_task(
         r"\sum_{i=1}^n \frac{a}{b}",
-        false,
         1.0,
         crate::design::tokens().doc_math,
     )
-    .expect("inline renders");
-    let block = render_latex_task(
-        r"\sum_{i=1}^n \frac{a}{b}",
-        true,
-        1.0,
-        crate::design::tokens().doc_math,
-    )
-    .expect("block renders");
-    let block_unscaled = block.height / crate::editor::renderer::MATH_BLOCK_SCALE;
+    .expect("renders");
+    let block_unscaled = render.block_height / crate::editor::renderer::MATH_BLOCK_SCALE;
     assert!(
-        inline.height < block_unscaled * 0.8,
+        render.height < block_unscaled * 0.8,
         "inline {} vs display {block_unscaled}",
-        inline.height
+        render.height
     );
 }
 
@@ -217,47 +209,19 @@ fn math_renders_once_per_tex_and_failures_are_not_retried() {
     assert_eq!(pane.pending_math.len(), 2, "nothing respawned");
 
     let ink = crate::design::tokens().doc_math;
-    let _ = pane.update(EditorMessage::MathRendered(
+    let _ = pane.update(Message::Editor(EditorMessage::MathRendered(
         "\\bad{".into(),
-        false,
         1.0,
         ink,
         Err("parse".into()),
-    ));
-    assert!(pane.failed_math.contains(&("\\bad{".into(), false)));
+    )));
+    assert!(pane.failed_math.contains("\\bad{"));
     assert_eq!(pane.pending_math.len(), 1);
     let _ = pane.load_math(1.0);
-    assert!(
-        !pane.pending_math.contains(&("\\bad{".into(), false)),
-        "failure retried"
-    );
+    assert!(!pane.pending_math.contains_key("\\bad{"), "failure retried");
 
     pane.forget_math();
     assert!(pane.pending_math.is_empty() && pane.failed_math.is_empty());
-}
-
-#[test]
-fn png_dimensions_reads_ihdr_without_decoding_and_rejects_bad_headers() {
-    let mut header = Vec::new();
-    header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    header.extend_from_slice(&13u32.to_be_bytes());
-    header.extend_from_slice(b"IHDR");
-    header.extend_from_slice(&320u32.to_be_bytes());
-    header.extend_from_slice(&48u32.to_be_bytes());
-    assert_eq!(super::resources::png_dimensions(&header), Ok((320, 48)));
-    assert!(super::resources::png_dimensions(&header[..23]).is_err());
-    assert!(super::resources::png_dimensions(b"not a png at all 1234567890").is_err());
-}
-
-#[test]
-fn math_cache_keys_inline_and_block_separately() {
-    let mut pane = EditorPane::new();
-    pane.buffer.insert_at_cursor("$x^2$\n\n$$\nx^2\n$$\n");
-    pane.refresh_highlighting();
-    let _ = pane.load_math(1.0);
-    assert!(pane.pending_math.contains(&("x^2".into(), false)));
-    assert!(pane.pending_math.contains(&("x^2".into(), true)));
-    assert_eq!(pane.pending_math.len(), 2);
 }
 
 #[test]
@@ -281,8 +245,9 @@ fn a_pdf_crop_is_rendered_once_and_a_failed_one_is_not_retried_until_forgotten()
     assert_eq!(pane.take_wanted_pdf_crops(), [crop]);
     let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
     let before = pane.layout_revision();
-    pane.pdf_crop_loaded(crop.to_string(), Ok((handle, 133.0, 66.0)));
+    pane.pdf_crop_loaded(crop.to_string(), Ok((handle, 133.0, 66.0, true)));
     assert!(pane.image_cache.contains_key(crop));
+    assert!(pane.drifted_crops.contains(crop));
     assert_ne!(
         pane.layout_revision(),
         before,
@@ -290,6 +255,7 @@ fn a_pdf_crop_is_rendered_once_and_a_failed_one_is_not_retried_until_forgotten()
     );
 
     pane.forget_images();
+    assert!(pane.drifted_crops.is_empty());
     pane.pdf_crop_loaded(crop.to_string(), Err("late".into()));
     assert!(
         !pane.take_wanted_pdf_crops().is_empty(),
@@ -353,4 +319,140 @@ fn a_changed_image_file_is_decoded_again_while_the_old_picture_stays_up() {
         "a crop that no longer renders stops showing"
     );
     assert!(!pane.refresh_changed_files("/vault", "notes/n.md", &[], false));
+}
+
+#[test]
+fn refresh_highlighting_and_resource_loaders_are_scoped_to_changed_range() {
+    let crop0 = "pdf://papers/p.pdf?page=1&crop=0,0,10,10";
+    let crop3 = "pdf://papers/p.pdf?page=2&crop=0,0,10,10";
+    let initial =
+        format!("$a$ ![i0](a.png) ![c0]({crop0})\nplain\nplain\n$b$ ![i3](b.png) ![c3]({crop3})");
+    let mut pane = EditorPane::new();
+    pane.buffer = crate::editor::buffer::DocBuffer::from_text(&initial);
+    let full = pane.refresh_highlighting();
+    assert_eq!(full, 0..4);
+
+    // Edit only line 3: refresh_highlighting returns only 3..4.
+    let line3_start = pane.buffer.rope().line_to_char(3);
+    pane.buffer.execute(EditorCommand::ReplaceRange {
+        start_char: line3_start,
+        end_char: line3_start + 3,
+        text: "$b_2$".to_string(),
+        cursor_char: None,
+    });
+    let changed = pane.refresh_highlighting();
+    assert_eq!(changed, 3..4);
+
+    // Range-scoped loaders inspect only lines in `changed` (line 3, not line 0).
+    let dir = std::env::temp_dir().join("md_editor_range_scope_test");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = pane.load_images_in(&dir.to_string_lossy(), "note.md", changed.clone());
+    assert!(pane.pending_images.contains(&dir.join("b.png")));
+    assert!(!pane.pending_images.contains(&dir.join("a.png")));
+
+    assert_eq!(pane.take_wanted_pdf_crops_in(changed.clone()), [crop3]);
+
+    let _ = pane.load_math_in(1.0, changed);
+    assert!(pane.pending_math.contains_key("b_2"));
+    assert!(!pane.pending_math.contains_key("a"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn latex_renders_only_needed_style_and_upgrades_in_place_bumping_layout_revision() {
+    let mut pane = EditorPane::new();
+    let ink = crate::design::tokens().doc_math;
+
+    // Inline-only formula
+    pane.buffer = crate::editor::buffer::DocBuffer::from_text("$x + 1$");
+    pane.refresh_highlighting();
+    let _ = pane.load_math_in(1.0, 0..1);
+    assert_eq!(
+        pane.pending_math.get("x + 1").copied(),
+        Some(latex::MathStyleRequest {
+            inline: true,
+            block: false,
+        })
+    );
+    let inline_only =
+        latex::render_latex_styles("x + 1", 1.0, ink, *pane.pending_math.get("x + 1").unwrap())
+            .expect("inline render");
+    assert!(inline_only.has_inline && !inline_only.has_block);
+    let _ = pane.update(Message::Editor(EditorMessage::MathRendered(
+        "x + 1".into(),
+        1.0,
+        ink,
+        Ok(inline_only),
+    )));
+    assert!(!pane.pending_math.contains_key("x + 1"));
+    assert!(pane.math_cache["x + 1"].has_inline);
+    assert!(!pane.math_cache["x + 1"].has_block);
+
+    // Now add the same TeX as a display block: only block is requested, and
+    // merging upgrades the entry in place (len stays 1) while bumping layout_revision.
+    pane.buffer = crate::editor::buffer::DocBuffer::from_text("$x + 1$\n\n$$\nx + 1\n$$");
+    let changed = pane.refresh_highlighting();
+    let _ = pane.load_math_in(1.0, changed);
+    assert_eq!(
+        pane.pending_math.get("x + 1").copied(),
+        Some(latex::MathStyleRequest {
+            inline: false,
+            block: true,
+        })
+    );
+    let before_rev = pane.layout_revision();
+    let before_len = pane.math_cache.len();
+    let block_only =
+        latex::render_latex_styles("x + 1", 1.0, ink, *pane.pending_math.get("x + 1").unwrap())
+            .expect("block render");
+    assert!(!block_only.has_inline && block_only.has_block);
+    let _ = pane.update(Message::Editor(EditorMessage::MathRendered(
+        "x + 1".into(),
+        1.0,
+        ink,
+        Ok(block_only),
+    )));
+    assert_eq!(pane.math_cache.len(), before_len);
+    assert!(pane.math_cache["x + 1"].has_inline && pane.math_cache["x + 1"].has_block);
+    assert_ne!(
+        pane.layout_revision(),
+        before_rev,
+        "upgrading inline-only MathRender with block render must bump layout_revision"
+    );
+
+    // Block-only formula in a fresh pane renders only block
+    let mut block_pane = EditorPane::new();
+    block_pane.buffer = crate::editor::buffer::DocBuffer::from_text("$$\ny^2\n$$");
+    let r = block_pane.refresh_highlighting();
+    let _ = block_pane.load_math_in(1.0, r);
+    assert_eq!(
+        block_pane.pending_math.get("y^2").copied(),
+        Some(latex::MathStyleRequest {
+            inline: false,
+            block: true,
+        })
+    );
+}
+
+#[test]
+fn render_latex_task_returns_rgba_handles() {
+    let render =
+        render_latex_task(r"\frac{a}{b}", 1.0, crate::design::tokens().doc_math).expect("renders");
+    assert!(render.has_inline && render.has_block);
+    assert!(matches!(
+        render.inline_handle,
+        iced::widget::image::Handle::Rgba {
+            width,
+            height,
+            ..
+        } if width > 0 && height > 0
+    ));
+    assert!(matches!(
+        render.block_handle,
+        iced::widget::image::Handle::Rgba {
+            width,
+            height,
+            ..
+        } if width > 0 && height > 0
+    ));
 }

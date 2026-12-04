@@ -13,6 +13,11 @@ const SEARCH_LIMIT: usize = 100;
 /// `line` is the 1-based line of the first match in a note, the 1-based page
 /// of a PDF quick note, and 0 for PDF text (the page is found by PDF search).
 pub fn search_vault(state: &AppState, query: &str) -> VaultResult<crate::types::SearchResults> {
+    // A lone `#tag` / `tag:x` query is answered from the tag index; tags mixed
+    // with words are filtered below.
+    if let Some(tag_results) = super::tags::search_vault_by_tag(state, query)? {
+        return Ok(tag_results);
+    }
     let raw_terms: Vec<&str> = query.split_whitespace().collect();
     if raw_terms.is_empty() {
         return Ok(crate::types::SearchResults::default());

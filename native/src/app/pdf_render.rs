@@ -46,36 +46,49 @@ impl MdEditor {
         }
         // A target page stashed by DocumentIdComputed while the page count was
         // still unknown (see that handler) is resolved here.
-        let target_task = if pages == 0 {
+        let (target_task, layout_task) = if pages == 0 {
             // Failed load: drop the target so it can't leak into the next
             // document opened.
             self.pdf.initial_target_page = None;
             self.pdf.initial_target_annotation = None;
-            Task::none()
+            (Task::none(), Task::none())
         } else if self.pdf.fit_to_width {
             // Leave the stash for the FitToWidth handler, whose `is_initial`
             // path scrolls to the target at the post-fit zoom. Navigating here
             // would use pre-fit page offsets and then be re-scrolled to page 0
             // by the fit pass.
-            Task::none()
-        } else if let Some(page) = self.pdf.initial_target_page.take() {
-            self.navigate_pdf_page(page)
-        } else {
-            Task::none()
-        };
-        let layout_task = if self.pdf.fit_to_width
-            && self
+            let layout = if self
                 .pdf
                 .page_sizes
                 .iter()
                 .take(pages as usize)
                 .any(Option::is_some)
-        {
-            Task::done(Message::Pdf(PdfMessage::FitToWidth))
-        } else if self.pdf.fit_to_width {
-            Task::none()
+            {
+                Task::done(Message::Pdf(PdfMessage::FitToWidth))
+            } else {
+                Task::none()
+            };
+            (Task::none(), layout)
+        } else if let Some(page) = self.pdf.initial_target_page.take() {
+            let target = self.navigate_pdf_page(page);
+            let layout = self.render_all_pdf_pages();
+            (target, layout)
+        } else if self.pdf.scroll_y > 0.0 {
+            let max_y = self.pdf.total_height().max(0.0);
+            let target_y = self.pdf.scroll_y.min(max_y);
+            self.pdf.scroll_y = target_y;
+            self.pdf.current_page = self.pdf.page_at_scroll(target_y);
+            let viewport_h = if self.pdf.viewport_height > 0.0 {
+                self.pdf.viewport_height
+            } else {
+                self.ui.window_height.max(400.0)
+            };
+            (
+                scroll_pdf_to(target_y),
+                self.render_pdf_pages_for_viewport(target_y, viewport_h),
+            )
         } else {
-            self.render_all_pdf_pages()
+            (Task::none(), self.render_all_pdf_pages())
         };
         // Find was open when this document replaced the last one: search the
         // new one too, instead of showing the query with no results.
@@ -212,9 +225,7 @@ impl MdEditor {
             self.pdf.pending_links.clear();
             self.pdf.render_generation = self.pdf.render_generation.wrapping_add(1);
         }
-        self.pdf.toc_target_page = Some(current_page);
-        self.pdf.programmatic_scroll = true;
-
+        let prev_scroll_y = self.pdf.scroll_y;
         let new_scroll_y = if is_initial {
             self.pdf.page_offset(current_page)
         } else if self.pdf.scroll_y < PDF_PAGE_LIST_PADDING {
@@ -227,10 +238,17 @@ impl MdEditor {
             self.pdf.current_page = current_page;
         }
 
-        Task::batch(vec![
-            self.render_visible_pdf_pages(),
-            scroll_pdf_to(new_scroll_y),
-        ])
+        let mut tasks = vec![self.render_visible_pdf_pages()];
+        if (new_scroll_y - prev_scroll_y).abs() >= 0.5 {
+            self.pdf.toc_target_page = Some(current_page);
+            self.pdf.programmatic_scroll = true;
+            tasks.push(scroll_pdf_to(new_scroll_y));
+        } else {
+            self.pdf.toc_target_page = None;
+            self.pdf.programmatic_scroll = false;
+        }
+
+        Task::batch(tasks)
     }
 
     /// `PdfMessage::Rendered`: store the bitmap, then fetch the page's links and text.

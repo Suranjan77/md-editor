@@ -1,15 +1,33 @@
-//! Document-level decoration passes over highlighted lines: block ids, merged
-//! display math, and sequential caption numbers.
+//! Document-wide decoration of line-local highlight results: block ids, merged math, and caption numbers.
 
 use super::{LineSource, Presentation, StyledLine, math_env};
 
-/// Document-level pass over the highlighted lines: block ids, consolidated
+/// Document-wide decoration of the line-local results: block ids, merged
 /// display math, and caption numbers. Idempotent, so it can run after every
 /// update over lines it has already decorated.
 pub(super) fn decorate(lines: &mut [StyledLine], sources: &[LineSource]) {
     number_blocks(lines, sources);
     merge_math_blocks(lines, sources);
     number_captions(lines);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum BlockKind {
+    Code,
+    Math,
+    Table,
+}
+
+pub(super) fn block_kind(line: &StyledLine) -> Option<BlockKind> {
+    if line.is_code_block {
+        Some(BlockKind::Code)
+    } else if line.is_math_block {
+        Some(BlockKind::Math)
+    } else if line.is_table_row {
+        Some(BlockKind::Table)
+    } else {
+        None
+    }
 }
 
 /// Assign block ids: consecutive lines of one code block, math block or
@@ -36,25 +54,6 @@ fn number_blocks(lines: &mut [StyledLine], sources: &[LineSource]) {
         }
         line.block_id = if step.continues { open } else { next };
         next += step.after as usize;
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum BlockKind {
-    Code,
-    Math,
-    Table,
-}
-
-pub(super) fn block_kind(line: &StyledLine) -> Option<BlockKind> {
-    if line.is_code_block {
-        Some(BlockKind::Code)
-    } else if line.is_math_block {
-        Some(BlockKind::Math)
-    } else if line.is_table_row {
-        Some(BlockKind::Table)
-    } else {
-        None
     }
 }
 

@@ -341,11 +341,9 @@ pub enum EditorMessage {
     AutosaveElapsed,
     /// A frame is being prepared; advance in-flight UI transitions.
     AnimationTick(std::time::Instant),
-    /// TeX, whether it is a display block, the display scale, the ink colour it
-    /// was rasterized for, and the result.
+    /// TeX, the display scale and the ink colour it was rasterized for, and the result.
     MathRendered(
         String,
-        bool,
         f32,
         iced::Color,
         Result<crate::editor::renderer::MathRender, String>,
@@ -360,10 +358,10 @@ pub enum EditorMessage {
         Result<(iced::widget::image::Handle, f32, f32), String>,
     ),
     /// A `pdf://…&crop=` image in the note finished rendering: its link text
-    /// and the image (handle, width, height) or why it could not be drawn.
+    /// and `(handle, width, height, drifted)` or why it could not be drawn.
     PdfCropLoaded(
         String,
-        Result<(iced::widget::image::Handle, f32, f32), String>,
+        Result<(iced::widget::image::Handle, f32, f32, bool), String>,
     ),
     /// Move the completion popup's selection by this many rows.
     CompletionMove(isize),

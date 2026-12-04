@@ -1,7 +1,7 @@
-//! Fenced code block execution on request (`Run Code Block`): `sh`/`bash`, `python3`, `rust`, or in-memory `sqlite`, in the note's folder, with a 5 s timeout and capped output. Not sandboxed: code runs with the user's rights.
+//! Fenced code block execution on request (`Run Code Block`): `sh`, `python3`, `rust`, or in-memory bundled `sqlite`, in the note's folder, with a 5 s execution timeout and capped output. Not sandboxed: code runs with the user's rights.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ mod tests;
 
 const OUTPUT_MAX_BYTES: usize = 64 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(5);
-const COMPILE_TIMEOUT: Duration = Duration::from_secs(15);
+const RUST_COMPILE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A closed fenced code block enclosing the editor cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub struct RunOutput {
 pub fn is_supported_language(lang: &str) -> bool {
     matches!(
         lang.trim().to_ascii_lowercase().as_str(),
-        "sh" | "bash" | "python" | "py" | "python3" | "rust" | "rs" | "sqlite" | "sql"
+        "sh" | "bash" | "python" | "py" | "python3" | "rust" | "rs" | "sqlite" | "sqlite3" | "sql"
     )
 }
 
@@ -112,99 +112,117 @@ fn find_existing_output(lines: &[&str], after_close: usize) -> Option<(usize, us
     Some((start, end))
 }
 
-/// Execute `code` for `lang` inside `cwd` with a strict 5s timeout and 64 KB
-/// per-stream capture limit.
+/// Execute `code` for `lang` inside `cwd` with a strict 5s execution timeout
+/// and 64 KB per-stream capture limit.
 pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
-    let lower = lang.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "sqlite" | "sql" => {
-            return match md_editor_core::sqlite_eval::run_sql(code, EXEC_TIMEOUT, OUTPUT_MAX_BYTES)
-            {
-                Ok((stdout, truncated)) => Ok(RunOutput {
-                    stdout,
-                    stderr: String::new(),
-                    status_code: Some(0),
-                    truncated,
-                }),
-                Err(err) if err.starts_with("Timed out") => Err(err),
-                Err(stderr) => Ok(RunOutput {
-                    stdout: String::new(),
-                    stderr,
-                    status_code: Some(1),
-                    truncated: false,
-                }),
-            };
-        }
-        "rust" | "rs" => return run_rust_snippet(code, cwd),
-        _ => {}
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "sh" | "bash" => run_inline_script("sh", code, cwd),
+        "python" | "py" | "python3" => run_inline_script("python3", code, cwd),
+        "rust" | "rs" => run_rust_block(code, cwd),
+        "sqlite" | "sqlite3" | "sql" => run_sqlite_block(code),
+        other => Err(format!(
+            "Unsupported code block language '{other}' (supported: sh, bash, python, rust, sqlite)"
+        )),
     }
-
-    let program = match lower.as_str() {
-        "sh" | "bash" => "sh",
-        "python" | "py" | "python3" => "python3",
-        other => {
-            return Err(format!(
-                "Unsupported code block language '{other}' (supported: sh, bash, python, rust, sqlite)"
-            ));
-        }
-    };
-
-    let mut cmd = Command::new(program);
-    cmd.arg("-c").arg(code);
-    run_child_command(cmd, program, cwd, EXEC_TIMEOUT)
 }
 
-/// Compile a Rust snippet with `rustc --edition=2024` in a temp file and run it.
-/// Snippets without `fn main` are automatically wrapped in `fn main() { ... }`.
-fn run_rust_snippet(code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
-    struct TempFiles(Vec<std::path::PathBuf>);
-    impl Drop for TempFiles {
-        fn drop(&mut self) {
-            for p in &self.0 {
-                let _ = std::fs::remove_file(p);
-            }
-        }
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("{prefix}_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create temporary runner directory: {e}"))?;
+        Ok(Self(dir))
     }
 
-    let id = uuid::Uuid::new_v4();
-    let tmp_dir = std::env::temp_dir();
-    let src_path = tmp_dir.join(format!("md_editor_snippet_{id}.rs"));
-    let bin_ext = if cfg!(windows) { ".exe" } else { "" };
-    let bin_path = tmp_dir.join(format!("md_editor_snippet_{id}{bin_ext}"));
-    let _cleanup = TempFiles(vec![src_path.clone(), bin_path.clone()]);
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
-    let source = if code.contains("fn main") {
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_inline_script(program: &str, code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
+    let mut cmd = Command::new(program);
+    cmd.arg("-c").arg(code).stdin(Stdio::null());
+    run_child_with_timeout(cmd, program, cwd, EXEC_TIMEOUT)
+}
+
+fn run_rust_block(code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
+    let temp = TempDirGuard::new("md_code_rust")?;
+    let source_path = temp.path().join("main.rs");
+    let bin_path = temp.path().join("runner");
+    let source = if has_main_fn(code) {
         code.to_string()
     } else {
         format!("fn main() {{\n{code}\n}}\n")
     };
-    std::fs::write(&src_path, source)
-        .map_err(|e| format!("Failed to write temporary Rust file: {e}"))?;
+    std::fs::write(&source_path, source)
+        .map_err(|e| format!("Failed to write Rust temporary source: {e}"))?;
 
     let mut compile = Command::new("rustc");
     compile
-        .arg("--edition=2024")
+        .arg(&source_path)
         .arg("-o")
         .arg(&bin_path)
-        .arg(&src_path);
-    let compiled = run_child_command(compile, "rustc", cwd, COMPILE_TIMEOUT)?;
-    if compiled.status_code != Some(0) {
-        return Ok(compiled);
+        .stdin(Stdio::null());
+    let compile_out = run_child_with_timeout(compile, "rustc", cwd, RUST_COMPILE_TIMEOUT)?;
+    if compile_out.status_code != Some(0) {
+        return Ok(compile_out);
     }
 
-    let run = Command::new(&bin_path);
-    run_child_command(run, "rust snippet", cwd, EXEC_TIMEOUT)
+    let mut run = Command::new(&bin_path);
+    run.stdin(Stdio::null());
+    run_child_with_timeout(run, "rust runner", cwd, EXEC_TIMEOUT)
 }
 
-fn run_child_command(
+fn has_main_fn(code: &str) -> bool {
+    let mut prev_was_fn = false;
+    for token in code.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if token.is_empty() {
+            continue;
+        }
+        if prev_was_fn && token == "main" {
+            return true;
+        }
+        prev_was_fn = token == "fn";
+    }
+    false
+}
+
+/// Run SQL in a fresh in-memory database using the bundled SQLite engine, so no
+/// system `sqlite3` binary is needed and nothing on disk is touched. `SELECT`
+/// results come back as Markdown tables.
+fn run_sqlite_block(code: &str) -> Result<RunOutput, String> {
+    match md_editor_core::sqlite_eval::run_sql(code, EXEC_TIMEOUT, OUTPUT_MAX_BYTES) {
+        Ok((stdout, truncated)) => Ok(RunOutput {
+            stdout,
+            stderr: String::new(),
+            status_code: Some(0),
+            truncated,
+        }),
+        Err(err) if err.starts_with("Timed out") => Err(err),
+        Err(stderr) => Ok(RunOutput {
+            stdout: String::new(),
+            stderr,
+            status_code: Some(1),
+            truncated: false,
+        }),
+    }
+}
+
+fn run_child_with_timeout(
     mut cmd: Command,
-    label: &str,
+    program: &str,
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<RunOutput, String> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = cwd
         && dir.is_dir()
     {
@@ -216,7 +234,7 @@ fn run_child_command(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start {label}: {e}"))?;
+        .map_err(|e| format!("Failed to start {program}: {e}"))?;
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -238,7 +256,7 @@ fn run_child_command(
             }
             Err(e) => {
                 let _ = child.kill();
-                break Err(format!("Failed waiting on {label}: {e}"));
+                break Err(format!("Failed waiting on {program}: {e}"));
             }
         }
     };

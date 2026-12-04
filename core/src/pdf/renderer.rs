@@ -87,6 +87,11 @@ pub(super) enum PdfCommand {
         std::sync::Arc<Vec<PdfPageText>>,
         std::sync::mpsc::SyncSender<PdfResult<Vec<TocEntry>>>,
     ),
+    /// Extract Title, Author, and Year from a PDF's document metadata.
+    DocumentMetadata(
+        String,
+        std::sync::mpsc::SyncSender<PdfResult<PdfDocMetadata>>,
+    ),
 }
 
 impl PdfCommand {
@@ -100,6 +105,7 @@ impl PdfCommand {
                 | PdfCommand::SearchText(..)
                 | PdfCommand::GetPageTextBackground(..)
                 | PdfCommand::RecoverToc(..)
+                | PdfCommand::Attachments(super::attachments::AttachmentRequest::List(..))
         )
     }
 }
@@ -367,6 +373,16 @@ impl PdfRenderer {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.sender
             .send(PdfCommand::RecoverToc(path.to_string(), page_texts, tx))
+            .map_err(|_| PdfError::WorkerGone)?;
+        receive(rx)
+    }
+
+    /// Read bibliographic metadata (title, author, year) from the PDF's info
+    /// dictionary, cached per `(path, file_stamp)` on the worker.
+    pub fn document_metadata(&self, path: &str) -> PdfResult<PdfDocMetadata> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.sender
+            .send(PdfCommand::DocumentMetadata(path.to_string(), tx))
             .map_err(|_| PdfError::WorkerGone)?;
         receive(rx)
     }

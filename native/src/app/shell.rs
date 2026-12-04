@@ -385,7 +385,8 @@ impl MdEditor {
         self.editor.buffer.replace_all_text(&hist.preview);
         self.editor.mark_dirty_now();
         self.editor.buffer_revision = self.editor.buffer_revision.wrapping_add(1);
-        let task = self.highlight_edit();
+        let changed = self.editor.refresh_highlighting();
+        let task = self.load_editor_resources_in(changed);
         self.ui.notify(
             crate::ui::ToastKind::Success,
             "Restored version — Ctrl+Z to undo",

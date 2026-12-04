@@ -10,6 +10,18 @@ use crate::pdf::{
     PdfAnnotation, PdfAnnotationColor, PdfAnnotationKind, PdfInkStroke, PdfRect, PdfTextRange,
 };
 
+/// Lightweight summary of a stored PDF annotation for Daily Desk synthesis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultPdfAnnotationSummary {
+    pub rel_path: String,
+    pub annotation_id: String,
+    pub page_index: u16,
+    pub kind: PdfAnnotationKind,
+    pub selected_text: String,
+    pub note: Option<String>,
+    pub updated_at: i64,
+}
+
 impl AppState {
     /// Stable namespace for PDF persistence belonging to the active vault.
     pub(crate) fn pdf_scope_prefix(&self) -> StateResult<Option<String>> {
@@ -447,6 +459,69 @@ impl AppState {
 
         Ok(annotations)
     }
+
+    /// List all saved annotations across PDFs in the active vault.
+    pub fn list_vault_pdf_annotations(&self) -> StateResult<Vec<VaultPdfAnnotationSummary>> {
+        let Some(prefix) = self.pdf_scope_prefix()? else {
+            return Ok(Vec::new());
+        };
+        let db = self.db.lock()?;
+        let mut stmt = db.prepare(
+            "SELECT d.vault_relative_path, a.id, a.page_index, a.kind, a.selected_text, a.note, a.updated_at
+             FROM pdf_annotations a
+             JOIN pdf_documents d ON d.document_id = a.document_id
+             WHERE substr(d.document_id, 1, length(?1)) = ?1
+             ORDER BY d.vault_relative_path ASC, a.page_index ASC, a.created_at ASC, a.id ASC",
+        )?;
+        let rows = stmt.query_map([prefix], |row| {
+            let kind_str: String = row.get(3)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i32>(2)?,
+                kind_str,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (rel_path, annotation_id, page_idx, kind_str, selected_text, note, updated_at) =
+                row?;
+            let kind = PdfAnnotationKind::parse(&kind_str)?;
+            out.push(VaultPdfAnnotationSummary {
+                rel_path,
+                annotation_id,
+                page_index: page_idx.max(0) as u16,
+                kind,
+                selected_text,
+                note,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// List `(vault_relative_path, updated_at)` for PDFs opened in the active vault.
+    pub fn list_vault_pdf_documents_activity(&self) -> StateResult<Vec<(String, i64)>> {
+        let Some(prefix) = self.pdf_scope_prefix()? else {
+            return Ok(Vec::new());
+        };
+        let db = self.db.lock()?;
+        let mut stmt = db.prepare(
+            "SELECT vault_relative_path, updated_at
+             FROM pdf_documents
+             WHERE substr(document_id, 1, length(?1)) = ?1
+             ORDER BY vault_relative_path ASC",
+        )?;
+        let rows = stmt.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
 }
 
 /// Move the highlights of the document last seen at this path to the new id
@@ -569,4 +644,49 @@ pub(super) fn upsert_annotation(
     )
     .map_err(|e| format!("Failed to save pdf annotation: {e}"))?;
     Ok(())
+}
+
+impl AppState {
+    /// Whether a `pdf://` crop citation's underlying PDF changed since the crop
+    /// was created (when `&doc=` is present) or since it was first rendered in
+    /// this vault (baseline recorded in `pdf_crop_baselines`).
+    pub fn check_or_record_crop_drift(
+        &self,
+        crop_key: &str,
+        embedded_doc: Option<&str>,
+        current_doc_id: &str,
+    ) -> bool {
+        if let Some(expected) = embedded_doc.filter(|s| !s.is_empty()) {
+            return !current_doc_id.is_empty()
+                && !current_doc_id.starts_with(expected)
+                && !expected.starts_with(current_doc_id);
+        }
+        if current_doc_id.is_empty() {
+            return false;
+        }
+        let scope = self.pdf_scope_prefix().ok().flatten().unwrap_or_default();
+        let Ok(db) = self.db.lock() else {
+            return false;
+        };
+        let stored: Option<String> = db
+            .query_row(
+                "SELECT doc_id FROM pdf_crop_baselines WHERE vault_scope = ?1 AND crop_key = ?2",
+                rusqlite::params![scope, crop_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match stored {
+            Some(prev) => prev != current_doc_id,
+            None => {
+                let _ = db.execute(
+                    "INSERT OR IGNORE INTO pdf_crop_baselines (vault_scope, crop_key, doc_id)
+                     VALUES (?1, ?2, ?3)",
+                    rusqlite::params![scope, crop_key, current_doc_id],
+                );
+                false
+            }
+        }
+    }
 }

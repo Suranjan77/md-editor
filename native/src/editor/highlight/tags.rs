@@ -1,46 +1,58 @@
-//! Inline hierarchical `#tag` pill styling for the Markdown editor.
+//! Inline `#tag` parsing for the Markdown highlighter.
 
 use super::StyledSpan;
 
-/// Parse an inline `#tag` (or hierarchical `#ml/attention`) starting at `chars[i] == '#'`.
-/// Uses the exact same lexical rules as `md_editor_core::tags::is_valid_tag` so
-/// `#include`, `#![...]`, `#123`, and `#18181b` stay plain text.
-pub(super) fn inline_tag(chars: &[char], i: usize, spans: &mut Vec<StyledSpan>) -> Option<usize> {
-    if i > 0 && !chars[i - 1].is_whitespace() {
+fn is_tag_preceder(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ';' | '"' | '\''))
+}
+
+fn is_segment_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn scan_tag_name(chars: &[char], hash_idx: usize) -> Option<String> {
+    let start = hash_idx + 1;
+    if !chars.get(start).is_some_and(char::is_ascii_alphabetic) {
         return None;
     }
-    let mut end = i + 1;
-    while end < chars.len() {
-        let ch = chars[end];
-        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
+    let mut end = start + 1;
+    while chars.get(end).is_some_and(|c| is_segment_char(*c)) {
+        end += 1;
+    }
+    while chars.get(end) == Some(&'/') && chars.get(end + 1).is_some_and(|c| is_segment_char(*c)) {
+        end += 1;
+        while chars.get(end).is_some_and(|c| is_segment_char(*c)) {
             end += 1;
-        } else {
-            break;
         }
     }
-    while end > i + 1 && matches!(chars[end - 1], '-' | '/') {
-        end -= 1;
-    }
-    if end <= i + 1 {
-        return None;
-    }
-    // Must end at EOL, whitespace, or non-tag punctuation (never `#![allow]` or `foo#bar`).
-    if let Some(&after) = chars.get(end)
-        && (after.is_alphanumeric() || matches!(after, '_' | '/' | '#'))
+    if chars.get(end) == Some(&'#')
+        || (chars.get(end) == Some(&'/') && chars.get(end + 1) == Some(&'/'))
     {
         return None;
     }
-    let body: String = chars[i + 1..end].iter().collect();
-    if !md_editor_core::tags::is_valid_tag(&body) {
+    Some(chars[start..end].iter().collect())
+}
+
+/// Whether `chars[i]` (`'#'`) starts a valid inline `#tag`.
+pub(super) fn can_start_tag(chars: &[char], i: usize) -> bool {
+    let prev = i.checked_sub(1).map(|idx| chars[idx]);
+    is_tag_preceder(prev) && scan_tag_name(chars, i).is_some()
+}
+
+/// `#tag` at `i`; returns the index after the tag name.
+pub(super) fn inline_tag(chars: &[char], i: usize, spans: &mut Vec<StyledSpan>) -> Option<usize> {
+    let prev = i.checked_sub(1).map(|idx| chars[idx]);
+    if !is_tag_preceder(prev) {
         return None;
     }
-    let raw: String = chars[i..end].iter().collect();
+    let name = scan_tag_name(chars, i)?;
+    let end = i + 1 + name.len();
     spans.push(StyledSpan {
-        text: raw,
+        text: format!("#{name}"),
         display_text: None,
         color: crate::design::tokens().accent,
-        font_size: 13.5,
-        is_code: true,
+        is_link: true,
+        link_target: Some(format!("tag:{}", name.to_ascii_lowercase())),
         ..StyledSpan::plain("")
     });
     Some(end)

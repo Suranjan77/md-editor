@@ -276,10 +276,7 @@ pub(super) fn parse_inline_spans(text: &str, spans: &mut Vec<StyledSpan>) {
             (c == '[' && (i == 0 || chars[i - 1] != '!'), markdown_link),
             (c == '$' && next.is_some_and(|n| n != '$'), inline_math),
             (c == '!' && next == Some('['), image),
-            (
-                c == '#' && (i == 0 || chars[i - 1].is_whitespace()),
-                super::tags::inline_tag,
-            ),
+            (c == '#' && tags::can_start_tag(&chars, i), tags::inline_tag),
         ];
         let mut parsed = None;
         for (applies, parse) in candidates {

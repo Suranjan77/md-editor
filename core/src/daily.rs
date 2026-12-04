@@ -1,4 +1,4 @@
-//! Daily Desk note creation: rolls over unfinished tasks and builds a Spaced Synthesis Brief from vault callouts.
+//! Daily Desk note creation: rolls over unfinished tasks, builds a Spaced Synthesis Brief from vault callouts and PDF highlights, and appends a daily activity footer.
 
 use std::fs;
 use std::path::Path;
@@ -10,8 +10,14 @@ use crate::vault::{
     write_file,
 };
 
+mod schedule;
 #[cfg(test)]
 mod tests;
+
+use schedule::{
+    collect_brief_history, collect_daily_activity, collect_pdf_highlight_candidates,
+    format_activity_footer, select_due_synthesis_items, upsert_activity_section,
+};
 
 const MAX_SYNTHESIS_ITEMS: usize = 5;
 const MAX_SUMMARY_CHARS: usize = 140;
@@ -24,7 +30,8 @@ pub struct DailyNoteOutcome {
 }
 
 /// Open `daily/<date>.md` if it exists, or synthesize it from the latest prior
-/// daily note's unchecked tasks and up to 5 `[!question]` / `[!claim]` callouts.
+/// daily note's unchecked tasks, up to 5 spaced `[!question]` / `[!claim]`
+/// callouts and PDF highlights, and any day's edited-note / read-PDF activity.
 pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<DailyNoteOutcome> {
     if !is_valid_iso_date(date) {
         return Err(VaultError::from(format!("Invalid daily note date: {date}")));
@@ -60,10 +67,61 @@ pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<Da
         });
     }
     write_file(&abs_path, &content)?;
+    sync_daily_search_index(state, &abs_path, &rel_path, &content)?;
 
+    Ok(DailyNoteOutcome {
+        path: rel_path,
+        created: true,
+    })
+}
+
+/// Idempotently update or append the `## Activity` footer on an existing
+/// `daily/<date>.md` note (without modifying custom notes lacking `## Notes` or `## Activity`).
+/// Returns `true` when the file on disk was updated.
+pub fn update_daily_activity_footer(state: &AppState, date: &str) -> VaultResult<bool> {
+    if !is_valid_iso_date(date) {
+        return Err(VaultError::from(format!("Invalid daily note date: {date}")));
+    }
+    let vault_root = {
+        let guard = state.vault_root.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().ok_or(VaultError::NoVault)?.clone()
+    };
+    let rel_path = format!("daily/{date}.md");
+    let abs_path = resolve_vault_path_checked(&vault_root, &rel_path)?;
+    if !abs_path.is_file() {
+        return Ok(false);
+    }
+
+    let entries = list_vault_entries(&vault_root)?;
+    let activity = collect_daily_activity(state, &vault_root, &entries, date);
+    let Some(footer) = format_activity_footer(&activity) else {
+        return Ok(false);
+    };
+
+    let existing = fs::read_to_string(&abs_path)
+        .map_err(|e| VaultError::from(format!("Failed to read {rel_path}: {e}")))?;
+    let Some(updated) = upsert_activity_section(&existing, &footer) else {
+        return Ok(false);
+    };
+    if updated == existing {
+        return Ok(false);
+    }
+
+    let _mutation = state.vault_mutation_guard()?;
+    write_file(&abs_path, &updated)?;
+    sync_daily_search_index(state, &abs_path, &rel_path, &updated)?;
+    Ok(true)
+}
+
+fn sync_daily_search_index(
+    state: &AppState,
+    abs_path: &Path,
+    rel_path: &str,
+    content: &str,
+) -> VaultResult<()> {
     {
         let mut index = state.file_index.lock().map_err(|e| e.to_string())?;
-        index.update_file(&abs_path, &content);
+        index.update_file(abs_path, content);
     }
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let _ = db.execute(
@@ -76,11 +134,7 @@ pub fn open_or_create_daily_note(state: &AppState, date: &str) -> VaultResult<Da
     ) {
         log::warn!("Failed to update search index for {rel_path}: {e}");
     }
-
-    Ok(DailyNoteOutcome {
-        path: rel_path,
-        created: true,
-    })
+    Ok(())
 }
 
 fn build_daily_note_content(
@@ -96,14 +150,16 @@ fn build_daily_note_content(
         .map(|text| extract_unchecked_tasks(&text))
         .unwrap_or_default();
 
-    let mut synthesis = collect_synthesis_callouts(vault_root, &entries);
-    synthesis.extend(collect_recent_unlinked_highlights(state, vault_root));
+    let mut candidates = collect_synthesis_callouts(vault_root, &entries);
+    candidates.extend(collect_pdf_highlight_candidates(state, vault_root));
+    let history = collect_brief_history(vault_root, &entries, date);
+    let mut synthesis = select_due_synthesis_items(candidates, &history, date);
+
     if let Ok(sessions) = crate::tracker::get_sessions(state)
         && let Some(line) = last_study_day_line(&sessions, date)
     {
         synthesis.push(line);
     }
-    let activity = collect_daily_activity_summary(vault_root, &entries, state);
 
     let mut out = format!("# {date}\n\n## Tasks\n");
     if prior_tasks.is_empty() {
@@ -124,11 +180,12 @@ fn build_daily_note_content(
     }
 
     out.push_str("\n## Notes\n\n");
-    if let Some(summary) = activity {
-        out.push_str("## Activity\n");
-        out.push_str(&summary);
-        out.push('\n');
+
+    let activity = collect_daily_activity(state, vault_root, &entries, date);
+    if let Some(footer) = format_activity_footer(&activity) {
+        out.push_str(&footer);
     }
+
     Ok(out)
 }
 
@@ -231,115 +288,9 @@ fn collect_synthesis_callouts(
             .unwrap_or_else(|| entry.path.clone());
         for (kind, summary) in extract_callouts(&content) {
             items.push(format!("- **{kind}** in [[{target}|{stem}]]: {summary}"));
-            if items.len() >= MAX_SYNTHESIS_ITEMS {
-                return items;
-            }
         }
     }
     items
-}
-
-const MAX_UNLINKED_HIGHLIGHTS: usize = 3;
-
-/// Surface recent PDF highlights that have not yet been linked into a note.
-fn collect_recent_unlinked_highlights(state: &AppState, vault_root: &Path) -> Vec<String> {
-    let scope = AppState::pdf_scope_prefix_for_root(vault_root);
-    let Ok(db) = state.db.lock() else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = db.prepare(
-        "SELECT d.vault_relative_path, a.page_index, a.id, a.selected_text
-         FROM pdf_annotations a
-         JOIN pdf_documents d ON a.document_id = d.document_id
-         WHERE a.kind = 'highlight'
-           AND (a.linked_note_path IS NULL OR TRIM(a.linked_note_path) = '')
-           AND substr(d.document_id, 1, length(?1)) = ?1
-         ORDER BY a.updated_at DESC
-         LIMIT ?2",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map(
-        rusqlite::params![scope, MAX_UNLINKED_HIGHLIGHTS as i64],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        },
-    ) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (rel_path, page_idx, id, text) in rows.flatten() {
-        let snippet = truncate_chars(&text, 100);
-        if snippet.is_empty() {
-            continue;
-        }
-        let stem = Path::new(&rel_path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&rel_path);
-        let page = page_idx.max(0) + 1;
-        let encoded = rel_path.replace(' ', "%20");
-        out.push(format!(
-            "- **Unlinked highlight** ([{stem}, p. {page}](pdf://{encoded}?page={page}&annotation={id})): \"{snippet}\""
-        ));
-    }
-    out
-}
-
-/// Concise summary of notes edited and PDFs read in the last 24 hours.
-fn collect_daily_activity_summary(
-    vault_root: &Path,
-    entries: &[crate::types::FileEntry],
-    state: &AppState,
-) -> Option<String> {
-    let now = std::time::SystemTime::now();
-    let cutoff = now.checked_sub(std::time::Duration::from_secs(24 * 60 * 60))?;
-    let notes_edited = entries
-        .iter()
-        .filter(|e| !e.is_dir && !e.path.starts_with("daily/"))
-        .filter(|e| is_markdown_path(&vault_root.join(&e.path)))
-        .filter(|e| {
-            fs::metadata(vault_root.join(&e.path))
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m >= cutoff)
-        })
-        .count();
-
-    let cutoff_secs = cutoff
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let scope = AppState::pdf_scope_prefix_for_root(vault_root);
-    let pdfs_read: usize = state
-        .db
-        .lock()
-        .ok()
-        .and_then(|db| {
-            db.query_row(
-                "SELECT COUNT(*) FROM pdf_documents
-                 WHERE substr(document_id, 1, length(?1)) = ?1
-                   AND updated_at >= ?2",
-                rusqlite::params![scope, cutoff_secs],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok()
-        })
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0);
-
-    if notes_edited == 0 && pdfs_read == 0 {
-        return None;
-    }
-    let note_word = if notes_edited == 1 { "note" } else { "notes" };
-    let pdf_word = if pdfs_read == 1 { "PDF" } else { "PDFs" };
-    Some(format!(
-        "- **Recent Activity (24h)**: {notes_edited} {note_word} edited · {pdfs_read} {pdf_word} read"
-    ))
 }
 
 fn extract_callouts(content: &str) -> Vec<(&'static str, String)> {

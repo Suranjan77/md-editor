@@ -66,7 +66,56 @@ fn runs_shell_captures_stdout_and_nonzero_status() {
     assert!(formatted.starts_with("> [!output] Exit 3\n"));
     assert!(formatted.contains("> [stderr]\n> oops"));
 
-    assert!(run_fence_command("cobol", "DISPLAY 'HI'.", None).is_err());
+    assert!(run_fence_command("cobol", "DISPLAY 'NO'", None).is_err());
+    assert!(!is_supported_language("cobol"));
+    assert!(is_supported_language("rust"));
+    assert!(is_supported_language("sqlite"));
+}
+
+#[test]
+fn runs_rust_bare_statements_full_main_and_captures_compile_errors() {
+    let bare =
+        run_fence_command("rust", "let x = 6 * 7;\nprintln!(\"answer={x}\");", None).unwrap();
+    assert_eq!(bare.status_code, Some(0), "stderr: {}", bare.stderr);
+    assert_eq!(bare.stdout.trim(), "answer=42");
+
+    let full = run_fence_command(
+        "rs",
+        "fn helper() -> &'static str { \"ok\" }\nfn main() { println!(\"{}\", helper()); }",
+        None,
+    )
+    .unwrap();
+    assert_eq!(full.status_code, Some(0), "stderr: {}", full.stderr);
+    assert_eq!(full.stdout.trim(), "ok");
+
+    let compile_err = run_fence_command("rust", "let x: i32 = \"bad\";", None).unwrap();
+    assert_ne!(compile_err.status_code, Some(0));
+    assert!(
+        compile_err.stderr.contains("error"),
+        "expected rustc diagnostic: {}",
+        compile_err.stderr
+    );
+    let formatted = format_output_callout(&compile_err);
+    assert!(formatted.starts_with("> [!output] Exit "), "{formatted}");
+}
+
+#[test]
+fn runs_sqlite_queries_in_memory() {
+    let sql = concat!(
+        "CREATE TABLE papers(id INTEGER PRIMARY KEY, title TEXT);\n",
+        "INSERT INTO papers(title) VALUES ('Attention'), ('FlashAttention');\n",
+        "SELECT id, title FROM papers ORDER BY id;\n",
+    );
+    let out = run_fence_command("sqlite", sql, None).unwrap();
+    assert_eq!(out.status_code, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stdout.trim(),
+        "| id | title |\n| --- | --- |\n| 1 | Attention |\n| 2 | FlashAttention |"
+    );
+
+    let bad = run_fence_command("sqlite3", "SELECT * FROM missing_table;", None).unwrap();
+    assert_ne!(bad.status_code, Some(0));
+    assert!(!bad.stderr.trim().is_empty());
 }
 
 #[test]
@@ -97,28 +146,4 @@ fn timeout_kills_background_children() {
         "a background child outlived the timeout"
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn runs_sqlite_code_block_in_memory() {
-    assert!(is_supported_language("sqlite"));
-    assert!(is_supported_language("SQL"));
-    let out = run_fence_command(
-        "sqlite",
-        "CREATE TABLE t(a INT); INSERT INTO t VALUES (7), (42); SELECT sum(a) AS total FROM t;",
-        None,
-    )
-    .unwrap();
-    assert_eq!(out.status_code, Some(0));
-    assert!(out.stdout.contains("| total |"));
-    assert!(out.stdout.contains("| 49 |"));
-}
-
-#[test]
-fn runs_rust_snippet_with_auto_main() {
-    assert!(is_supported_language("rust"));
-    assert!(is_supported_language("rs"));
-    let out = run_fence_command("rust", "println!(\"ans={}\", 6 * 7);", None).unwrap();
-    assert_eq!(out.status_code, Some(0), "stderr: {}", out.stderr);
-    assert_eq!(out.stdout.trim(), "ans=42");
 }

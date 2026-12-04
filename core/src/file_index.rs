@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 mod code_spans;
+mod rewrite;
+pub(crate) mod tags;
 
 pub(crate) use code_spans::{code_ranges, in_code};
+pub use rewrite::rewrite_links_to;
 
 /// `[[target]]` / `[[target|alias]]` wikilink matcher. Compiled once and
 /// reused — `update_file` runs this for every file during indexing.
@@ -117,6 +120,10 @@ pub struct FileIndex {
     /// file appearing or disappearing can re-resolve exactly the links that
     /// name it, without re-reading their files.
     links: HashMap<PathBuf, Vec<String>>,
+    /// file path → normalized lowercase tags (without `#`) present in it.
+    pub file_tags: HashMap<PathBuf, BTreeSet<String>>,
+    /// normalized lowercase tag → vault file paths containing that tag.
+    pub tag_files: HashMap<String, BTreeSet<PathBuf>>,
 }
 
 impl FileIndex {
@@ -128,6 +135,8 @@ impl FileIndex {
             names: HashMap::new(),
             assets_by_name: HashMap::new(),
             links: HashMap::new(),
+            file_tags: HashMap::new(),
+            tag_files: HashMap::new(),
         }
     }
 
@@ -141,27 +150,37 @@ impl FileIndex {
         self.names.clear();
         self.assets_by_name.clear();
         self.links.clear();
+        self.file_tags.clear();
+        self.tag_files.clear();
         for (path, _) in files {
             self.add_name(path);
         }
         for (path, content) in files {
             self.links.insert(path.clone(), raw_targets(content));
             self.resolve_outgoing(path);
+            self.set_tags(path, tags::extract_tags(content));
         }
     }
 
     /// [`FileIndex::rebuild`] from each file's link targets as written (see
     /// [`raw_targets`]), for files that were not re-read.
     pub fn rebuild_from_links(&mut self, files: Vec<(PathBuf, Vec<String>)>) {
-        self.rebuild_from_links_with_assets(files, Vec::new());
+        self.rebuild_from_cached(
+            files
+                .into_iter()
+                .map(|(path, links)| (path, links, BTreeSet::new()))
+                .collect(),
+            Vec::new(),
+        );
     }
 
-    /// Like [`Self::rebuild_from_links`], also registering non-Markdown vault
-    /// assets (`papers/Paper.pdf`, `sketches/Diag.ink.svg`, etc.) in
-    /// `assets_by_name` before resolving outgoing links.
-    pub fn rebuild_from_links_with_assets(
+    /// [`FileIndex::rebuild`] from cached link targets and extracted tags, for
+    /// files that were not re-read on warm vault startup. Non-Markdown vault
+    /// `assets` (`papers/Paper.pdf`, `sketches/Diag.ink.svg`, …) are registered
+    /// in `assets_by_name` before outgoing links are resolved.
+    pub fn rebuild_from_cached(
         &mut self,
-        files: Vec<(PathBuf, Vec<String>)>,
+        files: Vec<(PathBuf, Vec<String>, BTreeSet<String>)>,
         assets: Vec<PathBuf>,
     ) {
         self.outgoing.clear();
@@ -169,14 +188,20 @@ impl FileIndex {
         self.names.clear();
         self.assets_by_name.clear();
         self.links.clear();
-        for (path, _) in &files {
+        self.file_tags.clear();
+        self.tag_files.clear();
+        for (path, _, _) in &files {
             self.add_name(path);
         }
         for asset in assets {
             self.add_asset_name(&asset);
         }
-        let paths: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
-        self.links.extend(files);
+        let mut paths = Vec::with_capacity(files.len());
+        for (path, links, file_tags) in files {
+            self.links.insert(path.clone(), links);
+            self.set_tags(&path, file_tags);
+            paths.push(path);
+        }
         for path in paths {
             self.resolve_outgoing(&path);
         }
@@ -234,6 +259,7 @@ impl FileIndex {
         self.links
             .insert(file_path.to_path_buf(), raw_targets(content));
         self.resolve_outgoing(file_path);
+        self.set_tags(file_path, tags::extract_tags(content));
         if is_new {
             // A new name can claim links that dangled, or that resolved by
             // basename to a longer path, anywhere in the vault.
@@ -247,8 +273,37 @@ impl FileIndex {
         self.clear_outgoing(file_path);
         self.links.remove(file_path);
         self.incoming.remove(file_path);
+        self.clear_tags(file_path);
         if self.remove_name(file_path) {
             self.rebind(file_path);
+        }
+    }
+
+    fn set_tags(&mut self, file_path: &Path, new_tags: BTreeSet<String>) {
+        self.clear_tags(file_path);
+        if new_tags.is_empty() {
+            return;
+        }
+        for tag in &new_tags {
+            self.tag_files
+                .entry(tag.clone())
+                .or_default()
+                .insert(file_path.to_path_buf());
+        }
+        self.file_tags.insert(file_path.to_path_buf(), new_tags);
+    }
+
+    fn clear_tags(&mut self, file_path: &Path) {
+        let Some(old_tags) = self.file_tags.remove(file_path) else {
+            return;
+        };
+        for tag in old_tags {
+            if let Some(files) = self.tag_files.get_mut(&tag) {
+                files.remove(file_path);
+                if files.is_empty() {
+                    self.tag_files.remove(&tag);
+                }
+            }
         }
     }
 
@@ -473,6 +528,33 @@ impl FileIndex {
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default()
     }
+
+    /// All tags in the index with their note counts, sorted by count
+    /// descending, then tag ascending.
+    pub fn list_tags(&self) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = self
+            .tag_files
+            .iter()
+            .filter(|(_, files)| !files.is_empty())
+            .map(|(tag, files)| (tag.clone(), files.len()))
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// Absolute paths of files having `tag` or any hierarchical subtag (`tag/...`).
+    pub fn files_with_tag(&self, tag: &str) -> BTreeSet<PathBuf> {
+        let Some(query) = tags::normalize_tag_input(tag) else {
+            return BTreeSet::new();
+        };
+        let mut out = BTreeSet::new();
+        for (indexed, files) in &self.tag_files {
+            if tags::tag_matches_query(indexed, &query) {
+                out.extend(files.iter().cloned());
+            }
+        }
+        out
+    }
 }
 
 /// The link targets in `content` (outside code), as written/tagged for caching.
@@ -667,80 +749,6 @@ pub fn resolve_wikilink_target(
         normalized = PathBuf::from(name);
     }
     Some(normalized)
-}
-
-/// Rewrite every wikilink in `content` whose target resolves to `old_abs` so it
-/// instead points at `new_rel` (a vault-relative path **without** extension),
-/// preserving any `#anchor` and `|alias`. Returns `Some(new_content)` when at
-/// least one link changed, or `None` when nothing matched.
-///
-/// Used by rename to keep backlinks intact when a note is renamed or moved.
-pub fn rewrite_links_to(
-    content: &str,
-    vault_root: &Path,
-    file_path: &Path,
-    old_abs: &Path,
-    new_rel: &str,
-) -> Option<String> {
-    rewrite_links_resolved(content, old_abs, new_rel, |target| {
-        resolve_wikilink_target(target, vault_root, file_path)
-    })
-}
-
-impl FileIndex {
-    /// [`rewrite_links_to`], resolving each link the way the index does
-    /// (exact path, then shortest matching basename) — so a bare `[[B]]` that
-    /// the index counts as a backlink to `notes/B.md` is rewritten too.
-    pub fn rewrite_links_to(
-        &self,
-        content: &str,
-        file_path: &Path,
-        old_abs: &Path,
-        new_rel: &str,
-    ) -> Option<String> {
-        rewrite_links_resolved(content, old_abs, new_rel, |target| {
-            self.resolve_link(target, file_path)
-        })
-    }
-}
-
-fn rewrite_links_resolved(
-    content: &str,
-    old_abs: &Path,
-    new_rel: &str,
-    resolve: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<String> {
-    let mut changed = false;
-    let code = code_spans::code_ranges(content);
-    let result = WIKILINK_RE.replace_all(content, |caps: &regex::Captures| {
-        let whole = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-        let target = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if code_spans::in_code(&code, caps.get(0).map_or(0, |m| m.start())) {
-            return whole.to_string();
-        }
-        match resolve(target) {
-            Some(resolved)
-                if resolved == *old_abs
-                    || (crate::vault::is_markdown_path(&resolved)
-                        && resolved.with_extension("markdown") == *old_abs) =>
-            {
-                changed = true;
-                let trimmed = target.trim();
-                // Keep the `#anchor` (from the target group) and `|alias`
-                // (which lives outside group 1, in the full match).
-                let anchor = trimmed.find('#').map(|i| &trimmed[i..]).unwrap_or("");
-                let inner = &whole[2..whole.len().saturating_sub(2)];
-                let alias = inner.find('|').map(|i| &inner[i..]).unwrap_or("");
-                format!("[[{new_rel}{anchor}{alias}]]")
-            }
-            _ => whole.to_string(),
-        }
-    });
-    if changed {
-        Some(result.into_owned())
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -1002,15 +1010,17 @@ mod tests {
         let sketch_b = root.join("sketches/deep/Diagram.ink.svg");
 
         let mut index = FileIndex::new(root.clone());
-        index.rebuild_from_links_with_assets(
+        index.rebuild_from_cached(
             vec![
                 (
                     index_md.clone(),
                     raw_targets("See [[Attention]], [[Attention.pdf]], and [[Diagram.ink.svg]]."),
+                    BTreeSet::new(),
                 ),
                 (
                     note_attention.clone(),
                     raw_targets("Local [[Diagram.ink.svg]] and [[Attention.pdf]]."),
+                    BTreeSet::new(),
                 ),
             ],
             vec![pdf_attention.clone(), sketch_a.clone(), sketch_b.clone()],

@@ -739,3 +739,154 @@ fn callout_header_shows_its_type_and_title_and_marks_the_quote() {
     assert_eq!(plain[0].callout, Some(Callout::Tip));
     assert_eq!(plain[0].spans[1].visible_text(false), "TIP");
 }
+
+#[test]
+fn update_rope_matches_update_across_edits_frontmatter_and_line_endings() {
+    let cases = [
+        "",
+        "\n",
+        "a\n",
+        "a\n\n",
+        "before\r\n---\r\nafter\r\n",
+        "---\r\ntitle: x\r\n---\r\nbody\r\n",
+        "bare\rcarriage\nreturn\r",
+        "vt\u{000B}ff\u{000C}nel\u{0085}ls\u{2028}ps\u{2029}end",
+    ];
+    for text in cases {
+        let mut by_str = Highlighted::default();
+        let mut by_rope = Highlighted::default();
+        let rope = ropey::Rope::from_str(text);
+        let r1 = by_str.update(text);
+        let r2 = by_rope.update_rope(&rope);
+        assert_eq!(r1, r2, "range mismatch for {text:?}");
+        assert_eq!(by_str.lines, by_rope.lines, "lines mismatch for {text:?}");
+    }
+
+    // Frontmatter open/close via update_rope
+    let mut by_str = Highlighted::default();
+    let mut by_rope = Highlighted::default();
+    for step in [
+        "---\ntitle: a\nbody\n",
+        "---\ntitle: a\n---\nbody\n",
+        "---\ntitle: a\n--\nbody\n",
+        "---\ntitle: a\n...\nbody\n",
+    ] {
+        let rope = ropey::Rope::from_str(step);
+        assert_eq!(by_str.update(step), by_rope.update_rope(&rope));
+        assert_eq!(by_str.lines, by_rope.lines);
+    }
+
+    // Seeded random multi-line edits comparing update vs update_rope
+    for seed in 0..50 {
+        let mut rng = Rng::new(seed ^ 0x9E37_79B9_7F4A_7C15);
+        let mut text = document(&mut rng);
+        let mut by_str = Highlighted::new(&text);
+        let mut by_rope = Highlighted::default();
+        by_rope.update_rope(&ropey::Rope::from_str(&text));
+        assert_eq!(by_str.lines, by_rope.lines);
+        for _ in 0..15 {
+            text = random_edit(&mut rng, &text);
+            let rope = ropey::Rope::from_str(&text);
+            let r1 = by_str.update(&text);
+            let r2 = by_rope.update_rope(&rope);
+            assert_eq!(r1, r2, "seed {seed}");
+            assert_eq!(by_str.lines, by_rope.lines, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn update_rope_matches_update_on_multichunk_ropes() {
+    // Build a >10 KB document with CRLF and long lines so ropey creates multiple chunks.
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!(
+            "Line {i:03}: **bold** and `code` and $x_{i}$ with extra padding text to cross chunk boundaries.\r\n"
+        ));
+    }
+    assert!(text.len() > 10 * 1024);
+    let mut rope = ropey::Rope::from_str(&text);
+    assert!(rope.chunks().count() > 1, "expected multi-chunk rope");
+
+    let mut by_str = Highlighted::default();
+    let mut by_rope = Highlighted::default();
+    assert_eq!(by_str.update(&text), by_rope.update_rope(&rope));
+    assert_eq!(by_str.lines, by_rope.lines);
+
+    // Edit in the middle of the multi-chunk rope, keeping trailing CRLF.
+    let mid = rope.line_to_char(150);
+    rope.insert(mid, "edited ");
+    let edited = rope.to_string();
+    assert_eq!(by_str.update(&edited), 150..151);
+    assert_eq!(by_rope.update_rope(&rope), 150..151);
+    assert_eq!(by_str.lines, by_rope.lines);
+
+    // Also verify a \r\n sequence split across chunks is NOT treated as exotic,
+    // while a bare \r at a chunk boundary IS caught and handled identically.
+    let mut crlf_rope = ropey::Rope::from_str(&"a".repeat(4096));
+    crlf_rope.insert(crlf_rope.len_chars(), "\r");
+    crlf_rope.insert(crlf_rope.len_chars(), "\nb");
+    assert!(!super::rope::has_exotic_line_breaks(&crlf_rope));
+    let mut crlf_str = Highlighted::default();
+    let mut crlf_by_rope = Highlighted::default();
+    assert_eq!(
+        crlf_str.update(&crlf_rope.to_string()),
+        crlf_by_rope.update_rope(&crlf_rope)
+    );
+    assert_eq!(crlf_str.lines, crlf_by_rope.lines);
+
+    let mut bare_cr_rope = ropey::Rope::from_str(&"a".repeat(4096));
+    bare_cr_rope.insert(bare_cr_rope.len_chars(), "\r");
+    bare_cr_rope.insert(bare_cr_rope.len_chars(), "b");
+    assert!(super::rope::has_exotic_line_breaks(&bare_cr_rope));
+    let mut bare_str = Highlighted::default();
+    let mut bare_by_rope = Highlighted::default();
+    assert_eq!(
+        bare_str.update(&bare_cr_rope.to_string()),
+        bare_by_rope.update_rope(&bare_cr_rope)
+    );
+    assert_eq!(bare_str.lines, bare_by_rope.lines);
+}
+
+#[test]
+fn inline_tags_highlight_as_accent_links_and_match_reference() {
+    let doc = concat!(
+        "# Heading #not_heading_inline\n",
+        "Intro #ML and #ml/attention (#cs-101/week_2) and #todo/.\n",
+        "Ignore #123 # word#frag http://x#frag &#39; #bad#tag `#code` $a+#math$ [[#head]] [txt](http://x#f).\n",
+    );
+    let lines = highlight_markdown(doc);
+    let reference = super::reference::highlight_markdown(doc);
+    assert_eq!(lines, reference);
+
+    // Line 0 is a heading — no tag links inside heading_line.
+    assert!(!lines[0].spans.iter().any(|s| s.is_link));
+
+    // Line 1 has 4 tags: #ML, #ml/attention, #cs-101/week_2, #todo.
+    let line1_tags: Vec<(&str, Option<&str>)> = lines[1]
+        .spans
+        .iter()
+        .filter(|s| s.is_link)
+        .map(|s| (s.text.as_str(), s.link_target.as_deref()))
+        .collect();
+    assert_eq!(
+        line1_tags,
+        vec![
+            ("#ML", Some("tag:ml")),
+            ("#ml/attention", Some("tag:ml/attention")),
+            ("#cs-101/week_2", Some("tag:cs-101/week_2")),
+            ("#todo", Some("tag:todo")),
+        ]
+    );
+    for span in lines[1].spans.iter().filter(|s| s.is_link) {
+        assert_eq!(span.display_text, None);
+        assert_eq!(span.color, crate::design::tokens().accent);
+    }
+
+    // Line 2 has no tag links ([[#head]] and [txt](...) are links, not tag: links).
+    assert!(!lines[2].spans.iter().any(|s| {
+        s.link_target
+            .as_deref()
+            .is_some_and(|t| t.starts_with("tag:"))
+    }));
+}

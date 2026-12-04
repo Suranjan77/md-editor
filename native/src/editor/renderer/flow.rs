@@ -237,8 +237,8 @@ impl<'a> Flow<'a> {
             } else if span.is_math && !line.is_math_block && !revealed {
                 let tex = math_source(span);
                 if let Some(math) = math_cache
-                    .get(&(tex.to_string(), false))
-                    .filter(|_| !span.is_syntax)
+                    .get(tex)
+                    .filter(|m| !span.is_syntax && m.has_inline)
                 {
                     let kind = ItemKind::Math {
                         width: math.width,

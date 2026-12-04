@@ -284,6 +284,72 @@ fn s8_pdf_open_zoom_and_switch_mid_render() {
     app.finish();
 }
 
+/// Regression: opening a PDF directly on boot, or opening a second PDF after
+/// scrolling deep in another PDF (both via a Markdown note and directly), must
+/// immediately render page 0 at scroll_y = 0.0 without any user scroll.
+#[test]
+fn pdf_initial_render_after_scrolled_pdf_and_on_boot() {
+    let vault = research_vault()
+        .fixture("papers/large.pdf", "pdf/large-500-pages.pdf")
+        .fixture("papers/second.pdf", "pdf/large-500-pages.pdf");
+
+    // 1. Direct PDF open on boot (`md-editor papers/dummy.pdf`).
+    let boot_pdf = boot_with_path("pdf-boot-direct", vault.root.join("papers/dummy.pdf"));
+    let probe = boot_pdf.probe();
+    assert!(probe.pdf_pages > 0, "{probe:?}");
+    assert!(
+        probe.pdf_rendered > 0 && probe.pdf_page0_rendered,
+        "booting directly on a PDF must render page 0 without scrolling: {probe:?}"
+    );
+    assert_eq!(probe.pdf_page, 0);
+    assert_eq!(probe.pdf_scroll_y, 0.0);
+    boot_pdf.finish();
+
+    // 2. Scroll deep in PDF A, switch to Markdown note, then open PDF B.
+    let mut app = boot("pdf-switch-render", &vault, Some("papers/large.pdf"));
+    let probe = app.probe();
+    assert!(probe.pdf_page0_rendered, "{probe:?}");
+
+    app.send(Message::Pdf(PdfMessage::Scrolled {
+        y: 12_000.0,
+        viewport_height: 700.0,
+    }));
+    assert!(app.probe().pdf_page > 0, "expected scrolled page > 0");
+    assert!(app.probe().pdf_scroll_y >= 12_000.0);
+
+    app.send(open("Index.md"));
+    assert_eq!(app.probe().active_path.as_deref(), Some("Index.md"));
+
+    app.send(open("papers/dummy.pdf"));
+    let probe = app.probe();
+    assert_eq!(probe.pdf_path.as_deref(), Some("papers/dummy.pdf"));
+    assert!(
+        probe.pdf_rendered > 0 && probe.pdf_page0_rendered,
+        "switching from scrolled PDF -> note -> PDF B must render page 0 without scrolling: {probe:?}"
+    );
+    assert_eq!(probe.pdf_page, 0);
+    assert_eq!(probe.pdf_scroll_y, 0.0);
+
+    // 3. Scroll deep in PDF A again, then switch directly to PDF B without a note in between.
+    app.send(open("papers/large.pdf"));
+    app.send(Message::Pdf(PdfMessage::Scrolled {
+        y: 12_000.0,
+        viewport_height: 700.0,
+    }));
+    assert!(app.probe().pdf_page > 0);
+
+    app.send(open("papers/second.pdf"));
+    let probe = app.probe();
+    assert_eq!(probe.pdf_path.as_deref(), Some("papers/second.pdf"));
+    assert!(
+        probe.pdf_rendered > 0 && probe.pdf_page0_rendered,
+        "switching directly from scrolled PDF A -> PDF B must render page 0 without scrolling: {probe:?}"
+    );
+    assert_eq!(probe.pdf_page, 0);
+    assert_eq!(probe.pdf_scroll_y, 0.0);
+    app.finish();
+}
+
 /// Pump the event loop until `done` holds for the probe, for up to 5 s.
 /// Background work (PDF text, debounced search) has no fixed duration, and a
 /// fixed wait flakes on a loaded machine.

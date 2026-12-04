@@ -13,23 +13,6 @@ pub(super) fn embedded_toc(doc: &PdfDocument) -> Vec<TocEntry> {
     PdfRenderer::parse_bookmarks(&bookmarks)
 }
 
-/// Extract the text layer of every page, in page order. This is the one-time
-/// full-document scan shared by TOC recovery and reference resolution.
-pub(super) fn build_all_page_texts(doc: &PdfDocument) -> Vec<PdfPageText> {
-    let pages_handle = doc.pages();
-    let page_count = pages_handle.len();
-    let mut page_texts = Vec::new();
-    for i in 0..page_count {
-        let Ok(page) = pages_handle.get(i) else {
-            continue;
-        };
-        if let Ok(pt) = build_page_text(&page, i as u16) {
-            page_texts.push(pt);
-        }
-    }
-    page_texts
-}
-
 /// Recover an outline for a bookmark-less document from its page text, best
 /// source first: a printed contents page via its link annotations, then its
 /// dot-leader text, and only failing that a typographic heuristic.

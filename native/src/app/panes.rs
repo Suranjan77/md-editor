@@ -39,7 +39,7 @@ impl MdEditor {
         .map(|tab| tab.path.clone());
 
         let mut other = PaneDocs::new(self.workspace.current.other());
-        other.editor.math_cache = std::sync::Arc::clone(&self.editor.math_cache);
+        other.editor.math_cache = self.editor.math_cache.clone();
         other.editor.math_scale_factor = self.editor.math_scale_factor;
         self.workspace.other = Some(other);
         let task = match companion {
@@ -148,7 +148,7 @@ impl MdEditor {
     pub(super) fn move_tab_to_other_pane(&mut self, path: &str) -> Task<Message> {
         if !self.workspace.is_split() {
             let mut other = PaneDocs::new(self.workspace.current.other());
-            other.editor.math_cache = std::sync::Arc::clone(&self.editor.math_cache);
+            other.editor.math_cache = self.editor.math_cache.clone();
             other.editor.math_scale_factor = self.editor.math_scale_factor;
             self.workspace.other = Some(other);
             self.persist_layout();
@@ -170,7 +170,7 @@ impl MdEditor {
         }
         if !self.workspace.is_split() {
             let mut other = PaneDocs::new(self.workspace.current.other());
-            other.editor.math_cache = std::sync::Arc::clone(&self.editor.math_cache);
+            other.editor.math_cache = self.editor.math_cache.clone();
             other.editor.math_scale_factor = self.editor.math_scale_factor;
             self.workspace.other = Some(other);
             self.persist_layout();
@@ -289,7 +289,7 @@ impl MdEditor {
             None if beside => {
                 if !self.workspace.is_split() {
                     let mut other = PaneDocs::new(self.workspace.current.other());
-                    other.editor.math_cache = std::sync::Arc::clone(&self.editor.math_cache);
+                    other.editor.math_cache = self.editor.math_cache.clone();
                     other.editor.math_scale_factor = self.editor.math_scale_factor;
                     self.workspace.other = Some(other);
                     self.persist_layout();

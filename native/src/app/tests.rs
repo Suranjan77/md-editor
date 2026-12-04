@@ -728,3 +728,161 @@ fn an_alt_drag_on_the_pdf_puts_a_live_crop_in_the_open_note_or_on_the_clipboard(
         "page size unknown: nothing inserted"
     );
 }
+
+struct TestVaultDir(std::path::PathBuf);
+
+impl TestVaultDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "md-editor-app-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TestVaultDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn open_pdf_resets_stale_scroll_and_total_pages_and_fit_does_not_stick_programmatic_scroll() {
+    let temp = TestVaultDir::new();
+    let pdf_a = temp.path().join("a.pdf");
+    let pdf_b = temp.path().join("b.pdf");
+    std::fs::write(&pdf_a, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&pdf_b, b"%PDF-1.4\n").unwrap();
+
+    let mut app = MdEditor::new_with_startup_file(None).0;
+    app.vault.root = Some(temp.path().to_string_lossy().into_owned());
+    app.showing_pdf = true;
+    app.pdf.active_path = Some("a.pdf".to_string());
+    app.pdf.total_pages = 500;
+    app.pdf.current_page = 42;
+    app.pdf.scroll_y = 25_000.0;
+    app.pdf.zoom = 1.5;
+
+    let _ = app.open_pdf("b.pdf");
+    assert_eq!(app.pdf.total_pages, 0);
+    assert_eq!(app.pdf.current_page, 0);
+    assert_eq!(app.pdf.scroll_y, 0.0);
+    assert!(!app.pdf.programmatic_scroll);
+    assert_eq!(app.pdf.toc_target_page, None);
+
+    // Early ViewportMeasured or PageSizesLoaded before Loaded must NOT trigger
+    // FitToWidth / populate pending_pages while total_pages == 0.
+    let render_gen = app.pdf.render_generation;
+    let _ = app.update_inner(Message::Pdf(PdfMessage::ViewportMeasured(iced::Size::new(
+        900.0, 700.0,
+    ))));
+    let _ = app.update_inner(Message::Pdf(PdfMessage::PageSizesLoaded(
+        render_gen,
+        "b.pdf".to_string(),
+        vec![(612.0, 792.0); 3],
+    )));
+    assert!(app.pdf.pending_pages.is_empty());
+
+    // Now Loaded arrives and FitToWidth runs at scroll_y = 0.0.
+    let doc_gen = app.pdf.document_generation;
+    let _ = app.update_inner(Message::Pdf(PdfMessage::Loaded(doc_gen, Ok(3))));
+    let _ = app.update_inner(Message::Pdf(PdfMessage::FitToWidth));
+
+    assert_eq!(app.pdf.total_pages, 3);
+    assert_eq!(app.pdf.current_page, 0);
+    assert_eq!(app.pdf.scroll_y, 0.0);
+    assert!(
+        !app.pdf.programmatic_scroll,
+        "no-op scroll_to(0.0) must not stick programmatic_scroll"
+    );
+    assert_eq!(app.pdf.toc_target_page, None);
+    assert!(
+        app.pdf.pending_pages.contains(&0),
+        "page 0 must be queued for rendering immediately: {:?}",
+        app.pdf.pending_pages
+    );
+}
+
+#[test]
+fn restoring_pdf_with_explicit_zoom_and_nonzero_scroll_on_page_zero_renders_viewport() {
+    let temp = TestVaultDir::new();
+    let pdf_b = temp.path().join("b.pdf");
+    std::fs::write(&pdf_b, b"%PDF-1.4\n").unwrap();
+
+    let mut app = MdEditor::new_with_startup_file(None).0;
+    app.vault.root = Some(temp.path().to_string_lossy().into_owned());
+    app.ui.window_height = 600.0;
+    let saved = crate::tabs::TabView::Pdf {
+        page: 0,
+        zoom: 1.5,
+        fit_to_width: false,
+        fit_fills_pane: false,
+        scroll_y: 420.0,
+    };
+    let _ = app.open_pdf_restoring_view("b.pdf", Some(saved));
+    assert!(!app.pdf.fit_to_width);
+    assert_eq!(app.pdf.scroll_y, 420.0);
+
+    let doc_gen = app.pdf.document_generation;
+    let _ = app.update_inner(Message::Pdf(PdfMessage::Loaded(doc_gen, Ok(5))));
+    assert_eq!(app.pdf.scroll_y, 420.0);
+    assert!(app.pdf.pending_pages.contains(&0));
+}
+
+#[test]
+fn clicking_a_tag_link_opens_global_search_with_hash_query_and_matches() {
+    let temp = TestVaultDir::new();
+    std::fs::write(
+        temp.path().join("alpha.md"),
+        "Notes on #ml/attention and transformers.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("beta.md"),
+        "---\ntags: [ml]\n---\n\nOverview.\n",
+    )
+    .unwrap();
+
+    let mut app = MdEditor::new_with_startup_file(None).0;
+    let vault_path = temp.path().to_string_lossy().into_owned();
+    md_editor_core::vault::set_vault_root(&app.state, &vault_path).unwrap();
+    app.vault.root = Some(vault_path);
+
+    let _ = app.on_sidebar_file_clicked("tag:ml".to_string());
+    assert!(app.search.visible);
+    assert_eq!(app.search.query, "#ml");
+    let paths: Vec<&str> = app.search.results.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["alpha.md", "beta.md"]);
+}
+
+#[test]
+fn tag_autocomplete_triggers_for_tags_and_ignores_heading_at_col_zero() {
+    let temp = TestVaultDir::new();
+    std::fs::write(temp.path().join("a.md"), "Body #ml and #ml/attention\n").unwrap();
+
+    let mut app = MdEditor::new_with_startup_file(None).0;
+    let vault_path = temp.path().to_string_lossy().into_owned();
+    md_editor_core::vault::set_vault_root(&app.state, &vault_path).unwrap();
+    app.vault.root = Some(vault_path);
+    app.active_path = Some("b.md".to_string());
+
+    // Typing `#` at column 0 must NOT open completion (user may be writing `# Title`).
+    let _ = app.run_editor_command(EditorCommand::InsertText("#".to_string()));
+    assert!(app.editor.completion.is_none());
+
+    // Typing `# Title` keeps completion closed.
+    let _ = app.run_editor_command(EditorCommand::InsertText(" Title\n".to_string()));
+    assert!(app.editor.completion.is_none());
+
+    // Typing `see #m` opens tag completion with `#ml` and `#ml/attention`.
+    let _ = app.run_editor_command(EditorCommand::InsertText("see #m".to_string()));
+    let completion = app.editor.completion.as_ref().expect("tag completion open");
+    assert_eq!(completion.kind, crate::autocomplete::CompletionKind::Tag);
+    assert!(completion.items.iter().any(|i| i.label == "#ml"));
+}

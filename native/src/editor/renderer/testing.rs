@@ -291,6 +291,7 @@ pub(crate) struct View {
     pub lines: Vec<StyledLine>,
     pub images: ImageCache,
     pub math: MathCache,
+    pub drifted_crops: std::collections::HashSet<String>,
     pub tree: Tree,
     pub width: f32,
     pub search: (&'static str, bool, bool, Option<(usize, usize)>),
@@ -316,6 +317,7 @@ impl View {
             lines,
             images: ImageCache::new(),
             math: MathCache::new(),
+            drifted_crops: std::collections::HashSet::new(),
             tree: Tree::empty(),
             width,
             search: ("", false, false, None),
@@ -340,6 +342,7 @@ impl View {
         )
         .search(self.search.0, self.search.1, self.search.2, self.search.3)
         .scale_factor(1.5)
+        .drifted_crops(&self.drifted_crops)
         .reveal_caret(self.reveal_request, |view| format!("caret {view:?}"))
         .completion_open(self.completion_open);
         match self.layout_revision {
@@ -375,16 +378,8 @@ impl View {
     pub fn add_math(&mut self, tex: &str, width: f32, height: f32) {
         let handle = image::Handle::from_rgba(2, 2, vec![7; 16]);
         self.math.insert(
-            (tex.to_string(), false),
-            MathRender::new(handle.clone(), width, height),
-        );
-        self.math.insert(
-            (tex.to_string(), true),
-            MathRender::new(
-                handle,
-                width * super::MATH_BLOCK_SCALE,
-                height * super::MATH_BLOCK_SCALE,
-            ),
+            tex.to_string(),
+            MathRender::uniform(handle.clone(), handle, width, height),
         );
     }
 

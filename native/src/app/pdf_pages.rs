@@ -6,6 +6,14 @@ use crate::messages::PdfMessage;
 
 impl MdEditor {
     pub(super) fn open_pdf(&mut self, path: &str) -> Task<Message> {
+        self.open_pdf_with_scroll(path, true)
+    }
+
+    pub(super) fn open_pdf_with_scroll(
+        &mut self,
+        path: &str,
+        reset_widget_scroll: bool,
+    ) -> Task<Message> {
         let Some(abs_path) = self.resolve_active_path(path) else {
             self.ui.toast = Some("Open a vault before opening a PDF".to_string());
             return Task::none();
@@ -25,6 +33,8 @@ impl MdEditor {
         self.showing_pdf = true;
         self.active_panel = ActivePanel::Pdf;
         self.pdf.current_page = 0;
+        self.pdf.total_pages = 0;
+        self.pdf.scroll_y = 0.0;
         self.pdf.fit_to_width = true;
         self.pdf.fit_fills_pane = false;
         self.pdf.pages = Vec::new();
@@ -86,9 +96,7 @@ impl MdEditor {
 
         let attachments_task = self.load_pdf_attachments(path, path_str.clone());
 
-        Task::batch(vec![
-            hash_task,
-            attachments_task,
+        let mut tasks = vec![
             Task::perform(
                 super::blocking(move || {
                     let renderer = _state
@@ -119,6 +127,7 @@ impl MdEditor {
                     ))
                 },
             ),
+            hash_task,
             // Bookmarks only: cheap, and in the interactive lane. A
             // bookmark-less PDF gets its outline from the background document
             // scan (`load_pdf_document_scan`) instead of a full-text pass that
@@ -136,7 +145,12 @@ impl MdEditor {
                 )),
                 _ => Task::none(),
             }),
-        ])
+            attachments_task,
+        ];
+        if reset_widget_scroll && self.pdf.initial_target_page.is_none() {
+            tasks.push(scroll_pdf_to(0.0));
+        }
+        Task::batch(tasks)
     }
 
     pub(super) fn render_pdf_page(&self, page: u16) -> Task<Message> {

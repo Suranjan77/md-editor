@@ -23,7 +23,7 @@ Its design rests on four principles:
 
 ```mermaid
 graph TD
-    A["DocBuffer — ropey::Rope, caret and affinity"] -->|"text after each edit"| B["Highlighted::update — incremental"]
+    A["DocBuffer — ropey::Rope, caret and affinity"] -->|"update_rope after each edit"| B["Highlighted::update_rope — incremental"]
     B -->|"Vec&lt;StyledLine&gt; + revision"| C["Editor widget — editor/renderer/"]
     C -->|"body heights + collapsed margins"| D["HeightTree — fixed-point Fenwick tree"]
     C -->|"content and resource hashes"| E["LineHeightCache"]
@@ -34,7 +34,7 @@ graph TD
 
 Modules under `native/src/editor/`:
 
-1. **`buffer.rs`** — rope text storage, transactions with inverse operations, undo runs,
+1. **`buffer/`** — rope text storage, transactions with inverse operations, undo runs,
    auto-pairing, list continuation, formatting commands, grapheme-aware movement, and the
    caret with its affinity.
 2. **`highlight.rs`** — markdown tokenization into `StyledLine`/`StyledSpan`, syntect code
@@ -52,7 +52,7 @@ animates the resulting scroll.
 
 ---
 
-## 1. Text Storage & Undo Architecture (`buffer.rs`)
+## 1. Text Storage & Undo Architecture (`buffer/`)
 
 `DocBuffer` is backed by [`ropey::Rope`](https://docs.rs/ropey), which keeps inserts,
 deletes, line lookup, and character-offset conversion efficient on large files instead of
@@ -218,6 +218,11 @@ just chooses `display_text` instead.
   (`My%20Note.md`) before the link is followed; URLs and `pdf://` links decode their own
   parts. Generated PDF-note links encode spaces and parentheses
   (`pdf_notes::encode_pdf_link_target`).
+- **Inline `#tags`** (`highlight/tags.rs`) — `#name` and hierarchical `#parent/child`
+  outside code, math, wikilinks, and markdown links (preceded by whitespace or opening
+  delimiters like `(`, `[`, `"`, `'`, never `#123` or `http://x#frag`) highlight in the
+  accent colour with `link_target = Some("tag:<lowercase>")` and remain visible in both
+  preview and source reveal.
 
 ### Incremental highlighting (`Highlighted`)
 
@@ -232,16 +237,21 @@ struct CodeState { lang: Option<String>, syntax: Option<(ParseState, HighlightSt
 ```
 
 `Highlighted` keeps, for every line, its text, the `LineState` it was entered in, and a
-`BlockStep` describing how it opens, continues or closes blocks. `update(text)`:
+`BlockStep` describing how it opens, continues or closes blocks. `update_rope(rope)` (and
+`update(text)`, sharing the same line-diffing core):
 
-1. finds the common prefix and suffix of old and new line texts — unless whether line 0
+1. reads lines straight from `ropey::Rope` (`highlight/rope.rs`) without copying the whole
+   note into a `String`, comparing `RopeSlice`s against prior line texts in place and
+   allocating `String` only for lines that are actually re-highlighted (falling back to
+   `update(&rope.to_string())` only if a chunk contains exotic non-`\n` Unicode line breaks);
+2. finds the common prefix and suffix of old and new line texts — unless whether line 0
    opens frontmatter changed (that depends on a later closing line, so it is decided per
    update and carried in line 0's entry state), in which case it starts from the top;
-2. re-highlights from the first changed line, starting in that line's recorded entry state;
-3. stops as soon as it reaches the kept suffix **in the same state** that line was entered
+3. re-highlights from the first changed line, starting in that line's recorded entry state;
+4. stops as soon as it reaches the kept suffix **in the same state** that line was entered
    in before — from there on nothing can differ — and splices the new lines in;
-4. runs `decorate`: block numbering (every block homogeneous in kind), math-block
-   concealment, and caption numbering over the whole document.
+5. runs `decorate` (`highlight/decorate.rs`): block numbering (every block homogeneous in
+   kind), math-block concealment, and caption numbering over the whole document.
 
 The outcome is identical to highlighting from scratch, which a seeded property test checks
 through random edit scripts (`HIGHLIGHT_PROPERTY_CASES=N`). Typing an ordinary character
@@ -304,18 +314,20 @@ pub struct LineHeightCache {
   flags, font size, link/image/math metadata, and id — but **not** `block_id`, which
   renumbers when a line is inserted above without changing anything a line's own height
   depends on.
-- `resource_hash(line, image_cache, math_cache)` folds in the *current dimensions* of any
-  image or LaTeX render the line depends on, because a late-arriving bitmap changes the
-  line's height after it was first measured.
+- `resource_hash(line, image_cache, math_cache, drifted_crops)` folds in the *current dimensions* of any
+  image or LaTeX render the line depends on (and whether a `pdf://` crop has drifted),
+  because a late-arriving bitmap or drift badge changes how the line renders or its height.
 - When `max_width` moves by more than 0.5px every entry is invalidated, since wrapping
   changes everywhere at once.
 
 Margins depend on neighbouring lines, so they are never cached: they are recomputed by a
 cheap walk on every layout.
 
-### Images and math (`EditorPane::load_images`, `load_math`)
+### Images and math (`EditorPane::load_images_in`, `load_math_in`)
 
-Both run after each re-highlight and only start work that is not already done or doomed:
+Both run after each re-highlight — scoped to the changed line range returned by
+`refresh_highlighting()` on normal edits (and across the whole note on document open,
+rescale, or theme switch) — and only start work that is not already done or doomed:
 
 - **Images** decode on a blocking thread (`raster::decode`), reported back as
   `EditorMessage::ImageLoaded`, which is kept only if the link still resolves to that file
@@ -324,9 +336,14 @@ Both run after each re-highlight and only start work that is not already done or
   text, so it is dropped on a document switch (`img.png` means another file in another
   folder) and when an image file changes on disk; `images_revision` makes such a refresh
   re-lay out the line even when the cache's size is unchanged.
-- **Math** renders each TeX string once however often it repeats, on a blocking thread;
-  strings being rendered and strings that failed to parse are not respawned on every
-  keystroke. A rescale or theme switch drops all three (`forget_math`).
+- **Math** (`editor_state/latex.rs`) parses each TeX string **once** and rasterizes only
+  the style(s) actually used (`inline` for `$…$`, `block` for `$$…$$`), handing raw RGBA
+  pixels (`Handle::from_rgba`) to Iced. Each style renders once however often it repeats,
+  on a blocking thread; styles already cached, in flight, or failed to parse are not
+  respawned on every keystroke. If a formula later appears in the other style, that style is
+  rendered on its own and merged into the cached `MathRender`, bumping `math_revision` so
+  `EditorPane::layout_revision` invalidates layout even though `math_cache.len()` is
+  unchanged. A rescale or theme switch drops all three (`forget_math`).
 - **Outline**: `DocBuffer::toc` reads headings straight from the rope, without copying the
   document.
 

@@ -53,33 +53,28 @@ const PREVIEW_SCALE: f32 = 2.0;
 /// placeholder.
 fn math(lines: &[crate::editor::highlight::StyledLine]) -> MathCache {
     let mut cache = MathCache::new();
-    for line in lines {
-        let is_block = line.is_math_block;
-        for span in &line.spans {
-            if !span.is_math {
-                continue;
-            }
-            let tex = span
-                .visible_text(false)
-                .trim_matches('$')
-                .trim()
-                .to_string();
-            let key = (tex.clone(), is_block);
-            if tex.is_empty() || cache.contains_key(&key) {
-                continue;
-            }
-            let render = crate::editor_state::render_latex_task(
-                &tex,
-                is_block,
-                PREVIEW_SCALE,
-                crate::design::tokens().doc_math,
-            )
-            .unwrap_or_else(|_| {
-                let handle = bitmap(40, 20, [230, 200, 120, 255]);
-                MathRender::new(handle, 40.0, 20.0)
-            });
-            cache.insert(key, render);
+    for span in lines.iter().flat_map(|line| &line.spans) {
+        if !span.is_math {
+            continue;
         }
+        let tex = span
+            .visible_text(false)
+            .trim_matches('$')
+            .trim()
+            .to_string();
+        if tex.is_empty() || cache.contains_key(&tex) {
+            continue;
+        }
+        let render = crate::editor_state::render_latex_task(
+            &tex,
+            PREVIEW_SCALE,
+            crate::design::tokens().doc_math,
+        )
+        .unwrap_or_else(|_| {
+            let handle = bitmap(40, 20, [230, 200, 120, 255]);
+            MathRender::uniform(handle.clone(), handle, 40.0, 20.0)
+        });
+        cache.insert(tex, render);
     }
     cache
 }

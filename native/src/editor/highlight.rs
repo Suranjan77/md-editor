@@ -10,6 +10,7 @@ pub use callout::Callout;
 mod code;
 mod decorate;
 mod inline;
+mod rope;
 mod tags;
 
 use code::*;
@@ -17,6 +18,7 @@ use code::*;
 use decorate::block_kind;
 use decorate::decorate;
 use inline::*;
+use rope::{LineInput, RopeLines, SliceLines, has_exotic_line_breaks};
 
 /// A styled text span for rendering.
 #[derive(Debug, Clone, PartialEq)]
@@ -265,19 +267,23 @@ impl Highlighted {
 
     /// Bring the lines in step with `text`. Returns the range of lines that
     /// were re-highlighted.
-    #[cfg(test)]
     pub fn update(&mut self, text: &str) -> std::ops::Range<usize> {
-        let normalized = text
-            .split('\n')
-            .map(|l| l.trim_end_matches('\r'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.update_rope(&ropey::Rope::from_str(&normalized))
+        let texts: Vec<&str> = text.split('\n').collect();
+        self.update_lines(&SliceLines(&texts))
     }
 
-    /// Bring the lines in step with `rope` without allocating a whole-document
-    /// `String`. Returns the range of lines that were re-highlighted.
+    /// Bring the lines in step with `rope` without copying the whole document
+    /// into a `String` (falling back to [`Self::update`] only for exotic
+    /// non-`\n` line break characters). Returns the range of lines that were
+    /// re-highlighted.
     pub fn update_rope(&mut self, rope: &ropey::Rope) -> std::ops::Range<usize> {
+        if has_exotic_line_breaks(rope) {
+            return self.update(&rope.to_string());
+        }
+        self.update_lines(&RopeLines(rope))
+    }
+
+    fn update_lines(&mut self, input: &impl LineInput) -> std::ops::Range<usize> {
         let theme = crate::design::active_theme();
         if self.theme != Some(theme) {
             *self = Self {
@@ -285,9 +291,12 @@ impl Highlighted {
                 ..Self::default()
             };
         }
-        let (old_n, new_n) = (self.sources.len(), rope.len_lines());
+        let (old_n, new_n) = (self.sources.len(), input.len());
+        // Whether line 0 opens frontmatter depends on a later line, so it is
+        // decided here and carried in line 0's entry state: when it changes,
+        // re-highlighting starts from the top.
         let initial = LineState {
-            opens_frontmatter: frontmatter_closes_rope(rope),
+            opens_frontmatter: frontmatter_closes_input(input),
             ..LineState::default()
         };
         let restart = self
@@ -295,32 +304,16 @@ impl Highlighted {
             .first()
             .is_some_and(|first| first.entry != initial);
 
-        let prefix = if restart || old_n == 0 {
+        let prefix = if restart {
             0
         } else {
-            self.sources
-                .iter()
-                .zip(rope.lines())
-                .take_while(|(source, slice)| rope_slice_eq(*slice, &source.text))
+            (0..old_n.min(new_n))
+                .take_while(|&i| input.line_eq(i, &self.sources[i].text))
                 .count()
         };
-        let suffix = if old_n == 0 || prefix == old_n.min(new_n) {
-            0
-        } else {
-            let max_suffix = old_n.min(new_n) - prefix;
-            let mut s = 0;
-            let mut rev = rope.lines_at(new_n);
-            while s < max_suffix {
-                let Some(slice) = rev.prev() else {
-                    break;
-                };
-                if !rope_slice_eq(slice, &self.sources[old_n - 1 - s].text) {
-                    break;
-                }
-                s += 1;
-            }
-            s
-        };
+        let suffix = (0..(old_n.min(new_n) - prefix))
+            .take_while(|&k| input.line_eq(new_n - 1 - k, &self.sources[old_n - 1 - k].text))
+            .count();
 
         let mut state = match self.sources.get(prefix) {
             _ if prefix == 0 => initial,
@@ -330,9 +323,10 @@ impl Highlighted {
         let mut lines = Vec::new();
         let mut sources = Vec::new();
         let mut i = prefix;
+        // Index of the first old line that is kept.
         let mut old_resume = old_n;
         let mut converged = false;
-        for slice in rope.lines_at(prefix).take(new_n - prefix) {
+        while i < new_n {
             if i >= new_n - suffix {
                 let old_i = i + old_n - new_n;
                 if self.sources[old_i].entry == state {
@@ -342,7 +336,7 @@ impl Highlighted {
                 }
             }
             let entry = state;
-            let raw = rope_slice_cow(slice);
+            let raw = input.line_cow(i);
             let (line, exit, step) = highlight_with_state(&entry, &raw);
             lines.push(line);
             sources.push(LineSource {
@@ -365,37 +359,6 @@ impl Highlighted {
     }
 }
 
-fn rope_slice_eq(slice: ropey::RopeSlice<'_>, expected: &str) -> bool {
-    if let Some(s) = slice.as_str() {
-        return s.trim_end_matches(['\n', '\r']) == expected;
-    }
-    slice.to_string().trim_end_matches(['\n', '\r']) == expected
-}
-
-fn rope_slice_cow(slice: ropey::RopeSlice<'_>) -> std::borrow::Cow<'_, str> {
-    match slice.as_str() {
-        Some(s) => std::borrow::Cow::Borrowed(s.trim_end_matches(['\n', '\r'])),
-        None => {
-            std::borrow::Cow::Owned(slice.to_string().trim_end_matches(['\n', '\r']).to_string())
-        }
-    }
-}
-
-fn frontmatter_closes_rope(rope: &ropey::Rope) -> bool {
-    let mut iter = rope.lines();
-    let Some(first) = iter.next() else {
-        return false;
-    };
-    if rope_slice_cow(first).trim_end() != "---" {
-        return false;
-    }
-    iter.take(FRONTMATTER_MAX_LINES).any(|slice| {
-        let line = rope_slice_cow(slice);
-        let trimmed = line.trim_end();
-        trimmed == "---" || trimmed == "..."
-    })
-}
-
 /// Parse markdown text into styled lines for rendering.
 #[cfg(test)]
 pub fn highlight_markdown(text: &str) -> Vec<StyledLine> {
@@ -406,18 +369,27 @@ pub fn highlight_markdown(text: &str) -> Vec<StyledLine> {
 /// a long note with no closing line within reach stays a rule.
 const FRONTMATTER_MAX_LINES: usize = 200;
 
+fn bare_frontmatter_line(line: &str) -> &str {
+    line.trim_end_matches('\r').trim_end()
+}
+
 /// Whether `lines` start with YAML frontmatter: `---` alone on the first
 /// line, closed by `---` or `...` alone on a later one.
 #[cfg(test)]
 fn frontmatter_closes(lines: &[&str]) -> bool {
-    lines
-        .first()
-        .is_some_and(|line| line.trim_end_matches('\r').trim_end() == "---")
-        && lines
-            .iter()
-            .skip(1)
-            .take(FRONTMATTER_MAX_LINES)
-            .any(|line| matches!(line.trim_end_matches('\r').trim_end(), "---" | "..."))
+    frontmatter_closes_input(&SliceLines(lines))
+}
+
+fn frontmatter_closes_input(input: &impl LineInput) -> bool {
+    let n = input.len();
+    if n == 0 {
+        return false;
+    }
+    if bare_frontmatter_line(&input.line_cow(0)) != "---" {
+        return false;
+    }
+    (1..n.min(1 + FRONTMATTER_MAX_LINES))
+        .any(|idx| matches!(bare_frontmatter_line(&input.line_cow(idx)), "---" | "..."))
 }
 
 /// Highlight one raw line in `state`, returning the styled line, the state
