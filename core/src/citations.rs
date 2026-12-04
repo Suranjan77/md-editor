@@ -51,7 +51,7 @@ pub fn collect_vault_citations(state: &AppState) -> VaultResult<Vec<CitationEntr
         .collect();
     let mut pdf_meta: BTreeMap<String, pdf_meta::PdfEmbeddedMeta> = BTreeMap::new();
     for (abs, rel) in pdf_abs_files.iter().zip(&pdfs) {
-        let meta = pdf_meta::read_pdf_metadata(abs);
+        let meta = cached_pdf_metadata(abs);
         if !meta.is_empty() {
             pdf_meta.insert(rel.clone(), meta);
         }
@@ -60,6 +60,45 @@ pub fn collect_vault_citations(state: &AppState) -> VaultResult<Vec<CitationEntr
     Ok(collect_citations_from_vault_with_meta(
         &bibs, &pdfs, &pdf_meta,
     ))
+}
+
+/// Process-wide `(mtime, len)`-validated cache of embedded PDF metadata so
+/// repeated `@` citation lookups don't re-parse unchanged PDFs on disk.
+fn cached_pdf_metadata(abs: &Path) -> pdf_meta::PdfEmbeddedMeta {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::UNIX_EPOCH;
+
+    type CacheMap = HashMap<PathBuf, (u64, u64, pdf_meta::PdfEmbeddedMeta)>;
+    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+
+    let stamp = std::fs::metadata(abs).ok().map(|m| {
+        let mtime = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        (mtime, m.len())
+    });
+
+    if let Some((mtime, len)) = stamp
+        && let Ok(guard) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock()
+        && let Some((c_mtime, c_len, cached)) = guard.get(abs)
+        && *c_mtime == mtime
+        && *c_len == len
+    {
+        return cached.clone();
+    }
+
+    let fresh = pdf_meta::read_pdf_metadata(abs);
+    if let Some((mtime, len)) = stamp
+        && let Ok(mut guard) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock()
+    {
+        guard.insert(abs.to_path_buf(), (mtime, len, fresh.clone()));
+    }
+    fresh
 }
 
 fn rel_path(abs: &Path, root: &Path) -> String {

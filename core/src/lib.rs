@@ -12,6 +12,7 @@ pub mod history;
 pub mod math_eval;
 pub mod pdf;
 pub mod references;
+pub mod sqlite_eval;
 pub mod state;
 pub mod tags;
 pub mod tracker;

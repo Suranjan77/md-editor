@@ -42,6 +42,7 @@ pub fn render_with_neutral(doc: &InkDocument, neutral: iced::Color) -> Option<De
     let (min, max) = outlines
         .iter()
         .filter_map(|(outline, ..)| stroke::bounds(outline))
+        .chain(doc.backdrops.iter().map(|bd| bd.bounds()))
         .reduce(|(a0, a1), (b0, b1)| {
             (
                 Vec2::new(a0.x.min(b0.x), a0.y.min(b0.y)),
@@ -62,6 +63,40 @@ pub fn render_with_neutral(doc: &InkDocument, neutral: iced::Color) -> Option<De
         -origin.x * density,
         -origin.y * density,
     );
+
+    // Backdrops render beneath all strokes.
+    for bd in &doc.backdrops {
+        let Some((rgba, bw, bh)) = bd.decode_rgba() else {
+            continue;
+        };
+        let Some(mut src) = resvg::tiny_skia::Pixmap::new(bw, bh) else {
+            continue;
+        };
+        for (dst, px) in src.pixels_mut().iter_mut().zip(rgba.as_chunks::<4>().0) {
+            *dst = resvg::tiny_skia::ColorU8::from_rgba(px[0], px[1], px[2], px[3]).premultiply();
+        }
+        let sx = (bd.width / bw.max(1) as f32) * density;
+        let sy = (bd.height / bh.max(1) as f32) * density;
+        let bd_transform = resvg::tiny_skia::Transform::from_row(
+            sx,
+            0.0,
+            0.0,
+            sy,
+            (bd.x - origin.x) * density,
+            (bd.y - origin.y) * density,
+        );
+        pixmap.draw_pixmap(
+            0,
+            0,
+            src.as_ref(),
+            &resvg::tiny_skia::PixmapPaint {
+                quality: resvg::tiny_skia::FilterQuality::Bilinear,
+                ..Default::default()
+            },
+            bd_transform,
+            None,
+        );
+    }
 
     // Highlighter under writing, as on the canvas.
     for pass in [StrokeKind::Highlighter, StrokeKind::Pen] {

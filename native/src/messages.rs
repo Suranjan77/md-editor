@@ -439,6 +439,7 @@ pub enum PdfMessage {
     CopySelection,
     CreateHighlight(md_editor_core::pdf::PdfAnnotationColor),
     QuickHighlight,
+    QuickNoteSelection,
     DeleteHighlight(String),
     CopyAnnotationText(String),
     SearchLooseToggled(bool),
@@ -526,6 +527,7 @@ pub enum InkMessage {
     DuplicateSelection,
     ScaleSelection(f32),
     CopySelectionSvg,
+    CopySelectionPng,
     ColorSelected(iced::Color),
     SizeSelected(f32),
     Pan {

@@ -17,6 +17,7 @@ pkgbase = md-editor-git
 	depends = wayland
 	optdepends = vulkan-icd-loader: GPU rendering (falls back to software rendering)
 	optdepends = xdg-desktop-portal: file and folder pickers
+	optdepends = libavif: AVIF image viewing
 	optdepends = libx11: X11 session support
 	optdepends = libxcursor: X11 session support
 	optdepends = libxrandr: X11 session support

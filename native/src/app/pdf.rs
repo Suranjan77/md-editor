@@ -99,6 +99,7 @@ impl MdEditor {
             PdfMessage::CopySelection => self.on_pdf_copy_selection(),
             PdfMessage::CreateHighlight(color) => self.create_highlight(color),
             PdfMessage::QuickHighlight => self.on_pdf_quick_highlight(),
+            PdfMessage::QuickNoteSelection => self.on_pdf_quick_note_selection(),
             PdfMessage::CopyAnnotationText(id) => self.on_pdf_copy_annotation_text(id),
             PdfMessage::OrphanReport => {
                 self.ui.toast = Some(self.pdf_orphan_report());

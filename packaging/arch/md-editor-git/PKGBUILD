@@ -17,6 +17,7 @@ makedepends=('cargo' 'git' 'imagemagick')
 optdepends=(
   'vulkan-icd-loader: GPU rendering (falls back to software rendering)'
   'xdg-desktop-portal: file and folder pickers'
+  'libavif: AVIF image viewing'
   'libx11: X11 session support'
   'libxcursor: X11 session support'
   'libxrandr: X11 session support'

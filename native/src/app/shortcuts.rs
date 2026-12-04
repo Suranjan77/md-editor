@@ -63,6 +63,9 @@ impl MdEditor {
             Shortcut::Save => Task::done(Message::Editor(EditorMessage::Save)),
             Shortcut::OpenVault => Task::done(Message::Vault(VaultMessage::OpenVaultDialog)),
             Shortcut::NewFile => Task::done(Message::Vault(VaultMessage::CreateFileDialog)),
+            Shortcut::DailyNote if self.ink.is_visible() && self.ink.has_selection() => {
+                Task::done(Message::Ink(InkMessage::DuplicateSelection))
+            }
             Shortcut::DailyNote => self.open_daily_desk(),
             Shortcut::InsertImage => Task::done(Message::Editor(EditorMessage::InsertImageDialog)),
             Shortcut::GlobalSearch => Task::done(Message::Search(SearchMessage::GlobalSearchOpen)),

@@ -178,21 +178,26 @@ not deliver drops there); copy and paste, or use Insert image….
   single, so `don't`, `it's`, and `users'` come out right.
 - **List continuation** — `Enter` on a list item continues the list; ordered lists increment
   (`1.` → `2.`); `Enter` on an *empty* list item clears the marker and leaves list mode.
-- **Completion** — typing `[[` lists vault notes and files (and `[[#heading` or
-  `[[note#heading` lists headings inside the active or target note); typing `@` after
-  whitespace, `(`, `[`, or `;` searches `.bib` entries and vault PDFs (inserting a PDF-linked
-  `[[pdf|Author (Year)]]` wikilink when a matching PDF exists, or `[@key]` otherwise);
-  `/` at the start of a line lists blocks to insert (headings, tasks, callouts including
-  `[!question]`, `[!claim]`, and `[!output]`, code, math, a table, a divider). `↑`/`↓`
-  choose, `Enter` or `Tab` inserts, `Escape` closes, and clicking a row inserts it.
+- **Completion** — typing `[[` lists vault notes and files (including exact-filename asset
+  links like `[[Paper.pdf]]` and `[[Diagram.ink.svg]]`, and `[[#heading` or `[[note#heading`
+  for headings); typing `#` offers hierarchical vault tags (`#ml/attention`, `#systems/consensus`)
+  collected from both inline body text and YAML `tags:`; typing `@` after whitespace, `(`, `[`,
+  or `;` searches `.bib` entries and vault PDFs (including embedded PDF `/Title`, `/Author`,
+  year, and DOI/arXiv metadata, inserting a PDF-linked `[[pdf|Author (Year)]]` wikilink when a
+  matching PDF exists, or `[@key]` otherwise); `/` at the start of a line lists blocks to insert
+  (headings, tasks, callouts including `[!question]`, `[!claim]`, and `[!output]`, code, math, a
+  table, a divider). `↑`/`↓` choose, `Enter` or `Tab` inserts, `Escape` closes, and clicking a
+  row inserts it.
 - **Literate math & code blocks** — press `Ctrl+=` (*Evaluate Math*) inside `$...$` / `$$...$$`
   or on a selection to compute arithmetic and common LaTeX (`\frac`, `\sqrt`, `\pi`, trig,
   logs) and append `= result` in one undoable step. Press `Ctrl+Alt+R` (*Run Code Block*)
-  inside a `sh`, `bash`, or `python` fenced block to run it and insert or update a
-  `> [!output]` callout immediately below the fence. Nothing runs unless you ask. The code
-  runs in the note's folder **with your own permissions — it is not sandboxed**, so run only
-  code you trust. It stops after 5 seconds (with anything it started) and keeps at most
-  64 KB of output.
+  inside a `sh`, `bash`, `python`, `rust`/`rs`, or `sqlite`/`sql` fenced block to run it and
+  insert or update a `> [!output]` callout immediately below the fence (`sqlite` runs in a
+  fresh in-memory bundled SQLite database and formats `SELECT` results as Markdown tables;
+  `rust` auto-wraps snippets without `fn main` and compiles with `rustc --edition=2024`).
+  Nothing runs unless you ask. Shell, Python, and Rust blocks run in the note's folder **with
+  your own permissions — they are not sandboxed**, so run only code you trust. Execution stops
+  after 5 seconds (with anything it started) and keeps at most 64 KB of output.
 - **Word-sized undo** — one `Ctrl+Z` takes back a burst of typing, not one character. A run
   breaks at a pause, a newline, or a cursor jump.
 
@@ -210,6 +215,10 @@ You do not have to think about it:
 - Closing the window triggers one last save.
 - Switching away and back keeps the note's **undo history, cursor, and scroll position**, for
   up to 32 documents per session.
+- **Note History (`Ctrl+Alt+H`)** — semantic checkpoints (open, manual `Ctrl+S`, tab/pane
+  close, and ≥5 min idle deltas) are deduplicated and pruned with exponential retention, and
+  merged with read-only `git log --follow` commits when the vault is a Git repository. Open
+  the history drawer to preview and restore any past revision.
 
 ### Wikilinks and backlinks
 
@@ -409,10 +418,11 @@ Press `Ctrl+D` (or click **Daily desk** on the activity rail, or run *Daily Desk
 
 - If today's daily note already exists, it opens untouched.
 - If it is new, MD Editor rolls over unchecked `- [ ]` tasks from your most recent prior
-  daily note (ignoring completed `- [x]` tasks and code blocks), scans vault notes for up
-  to five `> [!question]` and `> [!claim]` callouts into a **Synthesis Brief** with
-  clickable wikilinks, and adds a Study Log line for the last day you logged study
-  sessions before today (sessions and hours that day).
+  daily note (ignoring completed `- [x]` tasks and code blocks), scans vault notes for
+  recency-ranked `> [!question]` and `> [!claim]` callouts into a **Synthesis Brief** with
+  clickable wikilinks, surfaces recent unlinked PDF highlights, appends a 24-hour activity
+  summary of notes edited and PDFs read, and adds a Study Log line for the last day you logged
+  study sessions before today (sessions and hours that day).
 
 ---
 
@@ -512,9 +522,11 @@ Full detail: [Study Tracker](Study-Tracker.md).
 - **Your content** stays exactly where you put it: plain Markdown, PDF, and image files in
   your own folder.
 - **Everything else** — settings, window size, per-document scroll and cursor positions, PDF
-  highlights and notes, cached PDF text, and study history — lives in a single SQLite file
-  named `md_editor_settings.sqlite` in `~/.local/share/md-editor/`. The log is
-  `~/.local/state/md-editor/md-editor.log`.
+  highlights and notes, cached PDF text, note checkpoints, and study history — lives in a
+  single SQLite file named `md_editor_settings.sqlite` in the OS-native data directory
+  (`~/.local/share/md-editor/` on Linux, `~/Library/Application Support/md-editor/` on macOS,
+  `%LOCALAPPDATA%\md-editor\` on Windows). The log lives in `~/.local/state/md-editor/md-editor.log`
+  on Linux (or the OS-native log directory).
 - **PDF highlights, their notes, and Study Tracker sessions** are also copied into the
   vault, in the hidden `.md-editor/` folder (`annotations/<id>.jsonl` and
   `study-sessions.jsonl` with `*.jsonl merge=union`). Sync the vault with Git or Syncthing
@@ -523,3 +535,15 @@ Full detail: [Study Tracker](Study-Tracker.md).
   and app settings stay on each machine.
 - Uninstalling the app leaves both in place; delete those folders to remove all app data.
 - Nothing is sent anywhere. There are no accounts and no telemetry.
+
+---
+
+## 8. Headless CLI & MCP
+
+The `md-editor` binary also exposes read-only headless subcommands powered directly by
+`md-editor-core` (no display server required, and no contention with the GUI database):
+
+- `md-editor search <vault-path> <query> [--json]` — full-text and `#tag` search across the vault.
+- `md-editor graph <vault-path> [--json]` — dump the vault knowledge graph (nodes and typed edges).
+- `md-editor mcp <vault-path>` — start a read-only stdio JSON-RPC 2.0 MCP server exposing
+  `search_vault`, `get_graph`, `read_note`, `backlinks`, and `list_vault` tools.

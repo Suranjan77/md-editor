@@ -14,6 +14,7 @@ fn runnable_attachments_are_recognised_whatever_the_case() {
 
 #[test]
 fn cached_copies_stay_in_their_own_folder() {
+    crate::test_support::isolate_data_dir();
     let a = cache_path("/v/a.pdf", 0, "../../etc/passwd");
     let b = cache_path("/v/b.pdf", 0, "data.csv");
     let c = cache_path("/v/a.pdf", 1, "data.csv");

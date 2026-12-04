@@ -51,6 +51,9 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
         let doc = crate::ink::document::InkDocument::from_json(&raw)?;
         return crate::ink::raster::render(&doc).ok_or_else(|| "The page has no ink yet".into());
     }
+    if has_ext("avif") {
+        return decode_avif(path);
+    }
     let img = image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
@@ -114,6 +117,40 @@ pub fn decode_svg(bytes: &[u8]) -> Result<Decoded, String> {
     })
 }
 
+/// Decode an `.avif` file via `avifdec` (from `libavif`) or ImageMagick `magick`
+/// so AVIF images render without pulling a C `dav1d` build dependency into Cargo.
+fn decode_avif(path: &Path) -> Result<Decoded, String> {
+    use std::process::{Command, Stdio};
+
+    let tmp_png = std::env::temp_dir().join(format!("md_avif_{}.png", uuid::Uuid::new_v4()));
+    let run_decoder = |bin: &str, args: &[&std::ffi::OsStr]| -> bool {
+        Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let ok = run_decoder("avifdec", &[path.as_os_str(), tmp_png.as_os_str()])
+        || run_decoder("magick", &[path.as_os_str(), tmp_png.as_os_str()]);
+    if !ok {
+        let _ = std::fs::remove_file(&tmp_png);
+        return Err("AVIF decoding requires avifdec or ImageMagick (magick)".to_string());
+    }
+    let decoded = image::open(&tmp_png).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp_png);
+    let img = decoded?;
+    let (pixel_width, pixel_height) = (img.width(), img.height());
+    Ok(Decoded {
+        rgba: img.into_rgba8().into_raw(),
+        pixel_width,
+        pixel_height,
+        width: pixel_width as f32,
+        height: pixel_height as f32,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +185,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decode(&svg).unwrap().width, 4.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn avif_decodes_when_system_decoder_is_available() {
+        let dir = std::env::temp_dir().join(format!("md_avif_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let avif = dir.join("sample.avif");
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([20, 120, 220, 255]))
+            .save_with_format(&avif, image::ImageFormat::Avif)
+            .unwrap();
+        match decode(&avif) {
+            Ok(decoded) => {
+                assert_eq!((decoded.pixel_width, decoded.pixel_height), (4, 3));
+            }
+            Err(err) => {
+                assert!(
+                    err.contains("AVIF decoding requires"),
+                    "unexpected AVIF decode error: {err}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

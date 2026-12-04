@@ -6,6 +6,7 @@
 
 mod app;
 mod autocomplete;
+mod cli;
 mod code_runner;
 mod design;
 mod desks;
@@ -54,6 +55,9 @@ fn parse_cli_args(args: &[String]) -> CliAction {
 
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(cmd) = cli::parse_subcommand(&args) {
+        std::process::exit(cli::run(cmd));
+    }
     let startup_path = match parse_cli_args(&args) {
         CliAction::OpenPath(path) => Some(std::path::PathBuf::from(path)),
         CliAction::RunApp => None,

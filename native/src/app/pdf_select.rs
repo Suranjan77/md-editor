@@ -58,6 +58,21 @@ impl MdEditor {
         self.create_highlight(color)
     }
 
+    /// `PdfMessage::QuickNoteSelection`: highlight the active selection with the
+    /// next colour in the cycle and immediately open the quick-note modal on it.
+    pub(super) fn on_pdf_quick_note_selection(&mut self) -> Task<Message> {
+        if self.pdf.selection.is_none() {
+            return Task::none();
+        }
+        let color = self.pdf.next_highlight_color;
+        self.pdf.next_highlight_color = color.next();
+        if let Some(id) = self.create_highlight_returning_id(color) {
+            self.ui.modal_input.clear();
+            self.ui.active_modal = Some(views::modals::ModalType::QuickNote(id));
+        }
+        Task::none()
+    }
+
     /// `PdfMessage::CopyAnnotationText`.
     pub(super) fn on_pdf_copy_annotation_text(&mut self, id: String) -> Task<Message> {
         let Some(text) = self
@@ -425,11 +440,19 @@ impl MdEditor {
         &mut self,
         color: md_editor_core::pdf::PdfAnnotationColor,
     ) -> Task<Message> {
+        let _ = self.create_highlight_returning_id(color);
+        Task::none()
+    }
+
+    fn create_highlight_returning_id(
+        &mut self,
+        color: md_editor_core::pdf::PdfAnnotationColor,
+    ) -> Option<String> {
         if self.pdf.selection.is_some() && self.pdf.document_id.is_none() {
             // Highlights are keyed by the document id, computed right after
             // opening. Say so rather than dropping the click.
             self.ui.toast = Some("The PDF is still opening; highlight again in a moment".into());
-            return Task::none();
+            return None;
         }
         if let (Some(sel), Some(doc_id)) = (&self.pdf.selection, &self.pdf.document_id)
             && let Some(page_text) = self.pdf.page_text.get(&sel.page_index)
@@ -483,9 +506,10 @@ impl MdEditor {
                 self.sync_same_pdf_annotations();
                 self.refresh_pdf_backlinks();
                 self.invalidate_graph();
+                return Some(id);
             }
         }
-        Task::none()
+        None
     }
 
     /// Build a short report of "orphan" annotations: highlights whose stored

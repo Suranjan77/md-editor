@@ -243,6 +243,15 @@ fn selection_actions<'a>(state: &ToolbarState<'a>) -> Vec<Element<'a, Message, T
             )
             .tooltip("Copy selected strokes as SVG", None)
             .build(),
+        Button::ghost("PNG")
+            .size(ControlSize::Sm)
+            .on_press_maybe(
+                state
+                    .has_selection
+                    .then_some(Message::Ink(InkMessage::CopySelectionPng)),
+            )
+            .tooltip("Copy selected strokes as PNG image", None)
+            .build(),
     ]
 }
 

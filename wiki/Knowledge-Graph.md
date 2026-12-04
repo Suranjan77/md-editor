@@ -81,11 +81,12 @@ The view is a `stack` of two layers sharing one transform:
 node sizing, so both layers agree on where a node is. Zoom is clamped to
 `MIN_ZOOM..=MAX_ZOOM` (0.002–6.0).
 
-A fit (on open, filter, scope switch, resize) is requested by bumping `fit_revision`; the
-GPU layer draws a fresh fit at once but only commits it on its next `update`, publishing
-`SetView` with `fitted: (revision, width, height)`. Until `GraphState::fitted` matches the
-current revision and canvas size, `GraphFrame::label_transform` gives the labels that same
-fresh fit (`GraphFrame::fit`), so the two layers agree from the first frame.
+A fit (on open, filter, scope switch, resize) is requested by bumping `fit_revision`;
+`fit_transform_with_labels` accounts for estimated label pixel widths so edge node labels
+never clip. The GPU layer draws a fresh fit at once but only commits it on its next `update`,
+publishing `SetView` with `fitted: (revision, width, height)`. Until `GraphState::fitted`
+matches the current revision and canvas size, `GraphFrame::label_transform` gives the labels
+that same fresh fit (`GraphFrame::fit`), so the two layers agree from the first frame.
 
 ## 5. Filtering and Insights
 
@@ -93,7 +94,14 @@ fresh fit (`GraphFrame::fit`), so the two layers agree from the first frame.
 layers share that one allocation per rebuild.
 
 - **Scope** — global, or local around the active note/PDF at depth 1 or 2.
-- **Query** — narrows to matching nodes while keeping their direct neighbours for context.
+- **Query & `#tag` filtering** — narrows to matching nodes (including hierarchical `#tag`
+  prefixes from YAML frontmatter and inline body text) while keeping their direct neighbours
+  for context.
+- **Epistemic lenses** — one-click toolbar masks over `queries.rs`:
+  - *Ungrounded claims* — notes containing `[!claim]` callouts that lack `supports::` or
+    `derives::` edges.
+  - *Contradiction clusters* — neighbourhoods around `contradicts::` edges.
+  - *Unprocessed papers* — PDFs with highlights in `pdf_annotations` and zero links to notes.
 - **Filters** — PDFs, sketches, missing targets, unconnected nodes. None of them touch vault files.
 - **Insights** — `stats()` (notes, PDFs, missing targets, connections, unconnected nodes,
   components), `hubs()`, `unconnected()`,

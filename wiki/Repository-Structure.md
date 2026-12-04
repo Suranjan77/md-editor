@@ -46,6 +46,7 @@ md-editor/
 | `src/history.rs` | Semantic note checkpoints (`note_snapshots`, `user_version = 6`, deduplicated by `content_hash`, exponential retention pruning) merged with read-only `git log --follow` commits. |
 | `src/daily.rs` | Daily Desk note synthesis (`daily/YYYY-MM-DD.md`): unchecked task rollover from prior daily notes and Spaced Synthesis Brief from `[!question]` / `[!claim]` callouts, plus the last study day's sessions. |
 | `src/math_eval.rs` | Pure-Rust recursive-descent mathematical expression evaluator (supporting LaTeX `\frac`, `\sqrt`, trig/log/constants). |
+| `src/sqlite_eval.rs` | In-memory bundled SQLite runner for fenced `sqlite`/`sql` code blocks with interrupt-handle timeout and Markdown table formatting. |
 | `src/vault.rs` | The vault API: indexing for a generation, open/save/create/delete, `read_vault_image`. |
 | `src/vault/backlinks.rs` | `search_vault`, incoming and mixed (note + PDF annotation) backlinks. |
 | `src/vault/indexing.rs` | `index_vault_for_generation`: one walk, then only changed notes and PDFs re-read and re-indexed (`vault_file_meta`). |
@@ -74,7 +75,8 @@ md-editor/
 
 | Path | Responsibility |
 | :--- | :--- |
-| `main.rs` | CLI (a path to open), logging init, window size restore, the iced daemon. |
+| `main.rs` | CLI dispatch (headless subcommands or a path to open), logging init, window size restore, the iced daemon. |
+| `cli.rs` | Headless read-only CLI and stdio MCP server (`md-editor search`, `md-editor graph`, `md-editor mcp`) running directly on `md-editor-core`. |
 | `build.rs` | Embeds the Windows icon and version resource. |
 | `logging.rs` | File logger behind `log` (`md-editor.log`, rotated 1 MB × 3, per-target levels from `MD_EDITOR_LOG`, long lines truncated, repeats collapsed) and the panic hook. |
 | `app/mod.rs` | `MdEditor` state, `boot`, `title`, `update`, and `update_inner`, which routes each message family to a handler below. |

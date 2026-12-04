@@ -47,6 +47,18 @@ impl InkBackdrop {
         }
     }
 
+    /// Decode an embedded `data:image/...;base64,…` backdrop to straight RGBA pixels.
+    pub fn decode_rgba(&self) -> Option<(Vec<u8>, u32, u32)> {
+        let (_, b64) = self.href.split_once(";base64,")?;
+        if !self.href.starts_with("data:image/") {
+            return None;
+        }
+        let bytes = base64_decode(b64)?;
+        let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+        let (w, h) = img.dimensions();
+        Some((img.into_raw(), w, h))
+    }
+
     pub fn bounds(&self) -> (Vec2, Vec2) {
         (
             Vec2::new(self.x, self.y),
@@ -106,6 +118,39 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
         _ => {}
     }
     out
+}
+
+/// Standard RFC 4648 base64 decoder (ignores ASCII whitespace).
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Encode a decoded RGBA image as PNG bytes for embedding in `<g id="ink-backdrops">`.

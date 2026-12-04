@@ -1,4 +1,4 @@
-//! Fenced code block execution on request (`Run Code Block`): `sh` or `python3`, in the note's folder, with a 5 s timeout and capped output. Not sandboxed: code runs with the user's rights.
+//! Fenced code block execution on request (`Run Code Block`): `sh`/`bash`, `python3`, `rust`, or in-memory `sqlite`, in the note's folder, with a 5 s timeout and capped output. Not sandboxed: code runs with the user's rights.
 
 use std::io::Read;
 use std::path::Path;
@@ -10,6 +10,7 @@ mod tests;
 
 const OUTPUT_MAX_BYTES: usize = 64 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A closed fenced code block enclosing the editor cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub struct RunOutput {
 pub fn is_supported_language(lang: &str) -> bool {
     matches!(
         lang.trim().to_ascii_lowercase().as_str(),
-        "sh" | "bash" | "python" | "py" | "python3"
+        "sh" | "bash" | "python" | "py" | "python3" | "rust" | "rs" | "sqlite" | "sql"
     )
 }
 
@@ -114,20 +115,94 @@ fn find_existing_output(lines: &[&str], after_close: usize) -> Option<(usize, us
 /// Execute `code` for `lang` inside `cwd` with a strict 5s timeout and 64 KB
 /// per-stream capture limit.
 pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
-    let program = match lang.trim().to_ascii_lowercase().as_str() {
+    let lower = lang.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "sqlite" | "sql" => {
+            return match md_editor_core::sqlite_eval::run_sql(code, EXEC_TIMEOUT, OUTPUT_MAX_BYTES)
+            {
+                Ok((stdout, truncated)) => Ok(RunOutput {
+                    stdout,
+                    stderr: String::new(),
+                    status_code: Some(0),
+                    truncated,
+                }),
+                Err(err) if err.starts_with("Timed out") => Err(err),
+                Err(stderr) => Ok(RunOutput {
+                    stdout: String::new(),
+                    stderr,
+                    status_code: Some(1),
+                    truncated: false,
+                }),
+            };
+        }
+        "rust" | "rs" => return run_rust_snippet(code, cwd),
+        _ => {}
+    }
+
+    let program = match lower.as_str() {
         "sh" | "bash" => "sh",
         "python" | "py" | "python3" => "python3",
         other => {
             return Err(format!(
-                "Unsupported code block language '{other}' (supported: sh, bash, python)"
+                "Unsupported code block language '{other}' (supported: sh, bash, python, rust, sqlite)"
             ));
         }
     };
 
     let mut cmd = Command::new(program);
-    cmd.arg("-c")
-        .arg(code)
-        .stdin(Stdio::null())
+    cmd.arg("-c").arg(code);
+    run_child_command(cmd, program, cwd, EXEC_TIMEOUT)
+}
+
+/// Compile a Rust snippet with `rustc --edition=2024` in a temp file and run it.
+/// Snippets without `fn main` are automatically wrapped in `fn main() { ... }`.
+fn run_rust_snippet(code: &str, cwd: Option<&Path>) -> Result<RunOutput, String> {
+    struct TempFiles(Vec<std::path::PathBuf>);
+    impl Drop for TempFiles {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    let id = uuid::Uuid::new_v4();
+    let tmp_dir = std::env::temp_dir();
+    let src_path = tmp_dir.join(format!("md_editor_snippet_{id}.rs"));
+    let bin_ext = if cfg!(windows) { ".exe" } else { "" };
+    let bin_path = tmp_dir.join(format!("md_editor_snippet_{id}{bin_ext}"));
+    let _cleanup = TempFiles(vec![src_path.clone(), bin_path.clone()]);
+
+    let source = if code.contains("fn main") {
+        code.to_string()
+    } else {
+        format!("fn main() {{\n{code}\n}}\n")
+    };
+    std::fs::write(&src_path, source)
+        .map_err(|e| format!("Failed to write temporary Rust file: {e}"))?;
+
+    let mut compile = Command::new("rustc");
+    compile
+        .arg("--edition=2024")
+        .arg("-o")
+        .arg(&bin_path)
+        .arg(&src_path);
+    let compiled = run_child_command(compile, "rustc", cwd, COMPILE_TIMEOUT)?;
+    if compiled.status_code != Some(0) {
+        return Ok(compiled);
+    }
+
+    let run = Command::new(&bin_path);
+    run_child_command(run, "rust snippet", cwd, EXEC_TIMEOUT)
+}
+
+fn run_child_command(
+    mut cmd: Command,
+    label: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<RunOutput, String> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd
@@ -141,7 +216,7 @@ pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<R
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start {program}: {e}"))?;
+        .map_err(|e| format!("Failed to start {label}: {e}"))?;
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -153,17 +228,17 @@ pub fn run_fence_command(lang: &str, code: &str, cwd: Option<&Path>) -> Result<R
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {
-                if started.elapsed() >= EXEC_TIMEOUT {
+                if started.elapsed() >= timeout {
                     kill_process_group(&child);
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err("Timed out after 5s".to_string());
+                    break Err(format!("Timed out after {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
                 let _ = child.kill();
-                break Err(format!("Failed waiting on {program}: {e}"));
+                break Err(format!("Failed waiting on {label}: {e}"));
             }
         }
     };

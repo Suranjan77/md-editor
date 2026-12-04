@@ -26,7 +26,7 @@ pub use graph::*;
 pub use indexing::index_vault_for_generation;
 pub use rename::*;
 
-pub const IMAGE_EXTENSIONS: [&str; 7] = ["jpeg", "jpg", "png", "gif", "bmp", "svg", "webp"];
+pub const IMAGE_EXTENSIONS: [&str; 8] = ["jpeg", "jpg", "png", "gif", "bmp", "svg", "webp", "avif"];
 const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
 const PDF_EXTENSIONS: [&str; 1] = ["pdf"];
 /// Handwritten pages written by the native ink canvas.

@@ -59,6 +59,13 @@ pub fn selection_popover<'a>() -> Element<'a, Message, Theme, Renderer> {
     }
 
     items.push(
+        Button::ghost("Note")
+            .size(ControlSize::Sm)
+            .icon(Icon::Pencil)
+            .on_press(Message::Pdf(PdfMessage::QuickNoteSelection))
+            .build(),
+    );
+    items.push(
         Button::ghost("Quote")
             .size(ControlSize::Sm)
             .icon(Icon::TextLoose)

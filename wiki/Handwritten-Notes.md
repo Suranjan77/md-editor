@@ -22,7 +22,9 @@ and why when it isn't.
 | State | `native/src/ink/mod.rs` → `InkState` | Document, tool and colour settings, camera, live stroke, lasso selection, radial menu; pen input and the stroke lifecycle in `ink/input.rs` |
 | Geometry | `ink/stroke.rs` | Input smoothing and pressure → filled outline. No iced or platform types |
 | Document | `ink/document.rs` | Strokes, undo/redo, paper style, the JSON stroke model |
-| Dual-mode SVG | `ink/svg.rs` | `.ink.svg` light/dark-adaptive SVG export (`to_svg`) and lossless metadata round-trip import (`from_svg`) |
+| Dual-mode SVG | `ink/svg.rs` | `.ink.svg` `FORMAT_VERSION = 2` light/dark-adaptive SVG export (`to_svg`), `<g id="ink-backdrops">`, and lossless metadata round-trip import (`from_svg`) |
+| Backdrops | `ink/backdrop.rs` | Movable/scalable image & `pdf://` figure backdrops rendered beneath strokes and exported as self-contained data URIs |
+| Shape snap | `ink/snap.rs` | Hold-to-snap (~280 ms dwell at stroke end) into crisp lines, arrows, rectangles, or ellipses (single `Ctrl+Z` reverts to the raw stroke) |
 | Camera | `ink/camera.rs` | Page ⇄ screen mapping for pan and zoom |
 | Canvas | `ink/canvas.rs` | The iced canvas: a retained cache for finished strokes, the live stroke redrawn per frame |
 | Pen input | `ink/pen.rs`, `ink/pen_win.rs`, `ink/pen_wayland.rs` | Sample type and the stream into iced; the Windows and Wayland capture hooks |
@@ -38,8 +40,19 @@ and why when it isn't.
   `.ink` file from the sidebar or a link opens it in the same window.
 - **Tools** — pen, highlighter (translucent, drawn behind writing), eraser (partial: rubs
   out only what is under the tip; or whole-stroke), and lasso (circle strokes, then drag to
-  move or `Delete` to remove).
-- **Paper** — plain, ruled, grid, or dotted (the default).
+  move, `Ctrl+D` to duplicate, `−`/`+` to scale, pick colour/size to restyle, `SVG`/`PNG` to
+  copy, or `Delete` to remove).
+- **Hold-to-snap** — pausing (~280 ms) at the end of a pen stroke snaps rough geometry into
+  crisp lines, arrows, rectangles, or ellipses; one `Ctrl+Z` reverts to the raw freehand
+  stroke.
+- **Paper & tone** — plain, ruled, grid, or dotted (the default), with a `PaperTone` toggle
+  (`Adaptive`, `Dark`, `Light`; v1 files load as `Adaptive`).
+- **Image backdrops & window-scoped drops** — dropping a vault image onto the ink window
+  embeds it as a backdrop layer beneath strokes (rendered on the canvas, in inline Markdown
+  previews, and in `<g id="ink-backdrops">` for external SVG viewers); dropping a `.ink.svg`
+  opens that sketch directly in the ink window.
+- **Pressure curve & nib cursor** — when pen input is active, choose `Soft`, `Linear`, or
+  `Firm` pressure response in the toolbar; a live nib-diameter ring tracks hover position.
 - **Pen buttons** — the eraser end, or holding the lower side button, erases whatever tool
   is selected (the eraser ring shows while hovering). The upper side button opens the
   **radial menu**: tools on the inner ring, colours on the outer one; the centre cancels.
@@ -76,14 +89,16 @@ A save writes the page to its existing path, or on first save derives one
 `vault::save_file`, which would add stroke coordinates to the full-text index.
 
 For `.ink.svg`, `ink/svg.rs::to_svg` writes a standard SVG with adaptive light/dark CSS
-(`.ink-neutral` switching via `@media (prefers-color-scheme: dark)`), filled variable-width
-stroke `<path>` geometry (highlighters underneath pen strokes), and the lossless `InkDocument`
-JSON (with `FORMAT_VERSION = 1`) embedded inside `<metadata id="md-editor-ink">`. That makes
-every sketch viewable in browsers, GitHub, and Pandoc while remaining 100% editable in MD
-Editor (`from_svg`). Legacy `.ink` files still load and save raw JSON directly. Strokes are
-stored as the **sampled pen path** (position and pressure per sample), not just the rendered
-outline: the outline is recomputed from the path and the current `StrokeOptions`, so a page
-re-renders crisply at any zoom and survives retuned smoothing.
+(`.ink-neutral` switching via `@media (prefers-color-scheme: dark)`), `<g id="ink-backdrops">`
+for embedded image backdrops, filled variable-width stroke `<path>` geometry (highlighters
+underneath pen strokes), and the lossless `InkDocument` JSON (`FORMAT_VERSION = 2`, backwards
+compatible with v1) embedded inside `<metadata id="md-editor-ink">`. That makes every sketch
+viewable in browsers, GitHub, and Pandoc while remaining 100% editable in MD Editor
+(`from_svg`). Legacy `.ink` files still load and save raw JSON directly. Strokes are stored as
+the **sampled pen path** (position and pressure per sample), not just the rendered outline: the
+outline is recomputed from the path and the current `StrokeOptions`, so a page re-renders
+crisply at any zoom and survives retuned smoothing. Saving in the ink window immediately
+refreshes any inline raster preview in open Markdown panes.
 
 ## 3. Input Pipeline
 

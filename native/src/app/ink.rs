@@ -82,6 +82,7 @@ impl MdEditor {
             m @ (InkMessage::DuplicateSelection
             | InkMessage::ScaleSelection(_)
             | InkMessage::CopySelectionSvg
+            | InkMessage::CopySelectionPng
             | InkMessage::ColorSelected(_)
             | InkMessage::SizeSelected(_)) => self.update_ink_selection_and_style(m),
             InkMessage::Pan { dx, dy } => {
@@ -333,6 +334,22 @@ impl MdEditor {
                 if let Some(svg) = self.ink.selection_as_svg() {
                     self.ui.toast = Some("Copied selection as SVG".to_string());
                     return iced::clipboard::write(svg);
+                }
+                Task::none()
+            }
+            InkMessage::CopySelectionPng => {
+                if let Some(decoded) = self.ink.selection_as_rgba() {
+                    let copied = arboard::Clipboard::new().and_then(|mut cb| {
+                        cb.set_image(arboard::ImageData {
+                            width: decoded.pixel_width as usize,
+                            height: decoded.pixel_height as usize,
+                            bytes: std::borrow::Cow::Owned(decoded.rgba),
+                        })
+                    });
+                    self.ui.toast = Some(match copied {
+                        Ok(()) => "Copied selection as PNG".to_string(),
+                        Err(e) => format!("Could not copy image to clipboard: {e}"),
+                    });
                 }
                 Task::none()
             }

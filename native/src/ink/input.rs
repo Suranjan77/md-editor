@@ -444,6 +444,16 @@ impl InkState {
 
     /// Export only the currently selected strokes as a standalone SVG document.
     pub fn selection_as_svg(&self) -> Option<String> {
+        let sub = self.selection_document()?;
+        svg::to_svg(&sub).ok()
+    }
+
+    pub fn selection_as_rgba(&self) -> Option<crate::raster::Decoded> {
+        let sub = self.selection_document()?;
+        super::raster::render(&sub)
+    }
+
+    fn selection_document(&self) -> Option<InkDocument> {
         if self.selection.is_empty() {
             return None;
         }
@@ -454,7 +464,7 @@ impl InkState {
                 sub.push(stroke.clone());
             }
         }
-        svg::to_svg(&sub).ok()
+        Some(sub)
     }
 
     /// Drop an in-progress stroke or lasso without committing it.

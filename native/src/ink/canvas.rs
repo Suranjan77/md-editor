@@ -219,6 +219,16 @@ impl canvas::Program<Message> for InkSurface<'_> {
             );
             self.with_camera(frame, |frame| {
                 draw_paper(frame, self.document.paper, visible, self.camera.zoom);
+                for bd in &self.document.backdrops {
+                    if let Some((rgba, bw, bh)) = bd.decode_rgba() {
+                        let handle = iced::widget::image::Handle::from_rgba(bw, bh, rgba);
+                        let rect = Rectangle::new(
+                            Point::new(bd.x, bd.y),
+                            iced::Size::new(bd.width, bd.height),
+                        );
+                        frame.draw_image(rect, canvas::Image::new(handle));
+                    }
+                }
                 self.draw_strokes(frame, visible);
             });
         });

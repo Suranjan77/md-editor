@@ -50,7 +50,7 @@ impl MdEditor {
         })
     }
 
-    /// Run the enclosing fenced code block (`sh`, `bash`, `python`) off the UI thread.
+    /// Run the enclosing fenced code block (`sh`, `bash`, `python`, `rust`, `sqlite`) off the UI thread.
     pub(super) fn run_code_block_at_cursor(&mut self) -> Task<Message> {
         if !self.note_is_showing() {
             return Task::none();
@@ -63,7 +63,7 @@ impl MdEditor {
         let Some(fence) = code_runner::enclosing_fence(&text, cursor_line) else {
             self.ui.notify(
                 ToastKind::Warning,
-                "Place cursor inside a fenced code block (```sh or ```python)",
+                "Place cursor inside a fenced code block (```sh, ```python, ```rust, or ```sqlite)",
                 false,
             );
             return Task::none();
@@ -72,7 +72,7 @@ impl MdEditor {
             self.ui.notify(
                 ToastKind::Warning,
                 format!(
-                    "Unsupported code block language '{}' (supported: sh, bash, python)",
+                    "Unsupported code block language '{}' (supported: sh, bash, python, rust, sqlite)",
                     fence.lang
                 ),
                 false,

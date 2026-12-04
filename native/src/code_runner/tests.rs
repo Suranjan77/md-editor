@@ -66,7 +66,7 @@ fn runs_shell_captures_stdout_and_nonzero_status() {
     assert!(formatted.starts_with("> [!output] Exit 3\n"));
     assert!(formatted.contains("> [stderr]\n> oops"));
 
-    assert!(run_fence_command("rust", "fn main() {}", None).is_err());
+    assert!(run_fence_command("cobol", "DISPLAY 'HI'.", None).is_err());
 }
 
 #[test]
@@ -97,4 +97,28 @@ fn timeout_kills_background_children() {
         "a background child outlived the timeout"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runs_sqlite_code_block_in_memory() {
+    assert!(is_supported_language("sqlite"));
+    assert!(is_supported_language("SQL"));
+    let out = run_fence_command(
+        "sqlite",
+        "CREATE TABLE t(a INT); INSERT INTO t VALUES (7), (42); SELECT sum(a) AS total FROM t;",
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.status_code, Some(0));
+    assert!(out.stdout.contains("| total |"));
+    assert!(out.stdout.contains("| 49 |"));
+}
+
+#[test]
+fn runs_rust_snippet_with_auto_main() {
+    assert!(is_supported_language("rust"));
+    assert!(is_supported_language("rs"));
+    let out = run_fence_command("rust", "println!(\"ans={}\", 6 * 7);", None).unwrap();
+    assert_eq!(out.status_code, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout.trim(), "ans=42");
 }

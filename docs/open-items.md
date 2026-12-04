@@ -7,14 +7,9 @@ in [`wiki/`](../wiki/Home.md).
 
 ## Unscheduled / deferred
 
-- **Run Code Block** handles `sh`/`bash` and `python` (not `rust` or `sqlite`), and it is not
-  sandboxed — it runs with the user's permissions, as the User Guide states.
-- **AVIF images.** Dropped from `IMAGE_EXTENSIONS` rather than decoded.
 - **PDF page-annotation attachments.** Document-level embedded files are listed; page-level
   `/FileAttachment` annotations need a raw `FPDFAnnot_GetFileAttachment` binding, which
-  `pdfium-render` does not wrap.
-- **Optional local CLI / MCP entrypoint.** `md-editor-core` is strictly headless and could
-  expose read-only `search` / `graph` / `mcp` subcommands later without touching the offline GUI.
+  `pdfium-render` does not wrap (and `md-editor-core` enforces `#![forbid(unsafe_code)]`).
 
 ## Needs real hardware or a person
 
